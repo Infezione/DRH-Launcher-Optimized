@@ -184,7 +184,7 @@ jobs:
           rm -rf drh-src
           git clone --depth 1 --branch "$DRH_TAG" https://github.com/Tutez64/Dungeon-Rampage-Haxe.git drh-src
           cd drh-src
-          git submodule update --init --depth 1 \
+          git submodule update --init --recursive --depth 1 \
             mods/api \
             submodules/SteamWrap \
             submodules/hxscript \
