@@ -14,7 +14,7 @@ use crate::{
     AppWindow, HomeLaunchPart, StatusKind, game_install, game_launch, install_metadata,
     launch_options, release_update_available, rollback_blocked_update_version,
 };
-use slint::{ModelRc, VecModel};
+use crate::slint::{ModelRc, VecModel};
 
 static LATEST_KNOWN_DRH_RELEASE: Mutex<Option<PlatformRelease>> = Mutex::new(None);
 

@@ -11,7 +11,7 @@ use crate::config::LauncherConfig;
 use crate::home_view::{HomeMessage, apply_playing_home_state, refresh_home_state};
 use crate::log_view::refresh_logs_view;
 use crate::{AppWindow, diagnostics, game_launch, game_logs, invoke_on_event_loop, log_for_config};
-use slint::{ComponentHandle, Timer, TimerMode};
+use crate::slint::{self, ComponentHandle, Timer, TimerMode};
 
 #[derive(Clone)]
 pub(crate) struct SessionLogFinisher {

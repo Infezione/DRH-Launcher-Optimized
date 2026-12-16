@@ -1,5 +1,5 @@
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use slint::StyledText;
+use crate::slint::StyledText;
 
 use crate::MarkdownBlockView;
 

@@ -43,6 +43,11 @@ mod steam_buildid;
 mod steam_players;
 mod steam_start;
 mod steam_status;
+mod ui_bridge;
+pub mod slint {
+    pub use crate::ui_bridge::*;
+}
+pub use ui_bridge::*;
 mod version_history;
 
 use std::cell::RefCell;
@@ -99,7 +104,7 @@ use log_view::{
 };
 use platform::Platform;
 use release_source::ReleaseSource;
-use slint::{CloseRequestResponse, Model, Timer, TimerMode};
+// (UI bridge types are re-exported at crate root.)
 use version_history::{
     latest_drh_release_version_for_update_block, preserve_previous_slot_on_install,
     refresh_selected_version_view, refresh_version_history_selection, selected_drh_history_entry,
@@ -107,7 +112,7 @@ use version_history::{
     start_version_history_refresh,
 };
 
-slint::include_modules!();
+// WebView2 UI bridge replaces Slint generated modules.
 
 const DISCORD_URL: &str = "https://discord.gg/SSwUQ8fmcb";
 const DRH_GITHUB_URL: &str = concat!(

@@ -9,7 +9,7 @@ use crate::{
     AppWindow, GameSessionView, LogLineView, bytes, diagnostics, game_logs, invoke_on_event_loop,
     log_for_config,
 };
-use slint::{Brush, Color, ComponentHandle, Model, ModelRc, VecModel};
+use crate::slint::{Brush, Color, ComponentHandle, Model, ModelRc, VecModel};
 
 static LEGACY_LOG_MIGRATION_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 

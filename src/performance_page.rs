@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use slint::ComponentHandle;
+use crate::slint::{self, ComponentHandle};
 
 use crate::AppWindow;
 use crate::config::{LauncherConfig, PerformancePreset, PerformanceProfile, TextureQuality};

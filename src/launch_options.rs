@@ -2,7 +2,7 @@ use crate::config::{FrameRateMode, FrameRatePreference, LaunchArgumentsMode, Lau
 use crate::install_state::InstallState;
 use crate::release_manifest::{ManifestFrameRate, ManifestLaunchOptions};
 use crate::{AppWindow, LaunchOptionView, game_install, game_launch, install_metadata};
-use slint::{Model, ModelRc, VecModel};
+use crate::slint::{Model, ModelRc, VecModel};
 
 const NO_INSTALLED_LAUNCH_OPTIONS_TEXT: &str =
     "Install DRH from the Home screen first to load and edit its launch options.";

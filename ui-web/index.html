@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DRH Launcher</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Full-bleed parallax backdrop & game art -->
+  <div class="backdrop-layer" id="backdropLayer">
+    <div class="backdrop-art" id="backdropArt"></div>
+    <div class="backdrop-scrim"></div>
+    <div class="backdrop-glows"></div>
+    <div class="backdrop-grid"></div>
+  </div>
+  <canvas id="emberCanvas"></canvas>
+
+  <!-- Top Floating HUD / Custom Titlebar -->
+  <header class="hud-top" id="titlebar">
+    <div class="hud-left">
+      <button class="hud-back hidden" id="navBackBtn" title="Torna indietro">← Indietro</button>
+      <div class="hud-brand">
+        <img src="/assets/icons/drh-icon-256.png" alt="DRH" class="hud-crest" />
+        <div>
+          <div class="hud-title">DRH Launcher</div>
+          <div class="hud-sub" id="hudVersion">v0.6.1 • Obsidian Forge</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-right">
+      <div class="hud-pill" id="steamPlayersPill" title="">
+        <span class="live-dot"></span>
+        <span id="steamPlayersText">Steam</span>
+      </div>
+
+      <button class="hud-pill hud-pill-hot hidden" id="launcherUpdateBtn" title="">
+        <span>⬇</span>
+        <span id="launcherUpdateBtnText">Update Launcher</span>
+      </button>
+
+      <div class="hud-menu-wrap">
+        <button class="hud-pill" id="helpMenuBtn">? Help</button>
+        <div class="glass-popover hidden" id="helpMenuPopover">
+          <button class="pop-item" data-call="open_discord_link">💬 Discord Community</button>
+          <button class="pop-item" data-call="open_drh_github_link">🐙 DRH GitHub</button>
+          <button class="pop-item" data-call="open_drhl_github_link">📦 Launcher GitHub</button>
+          <button class="pop-item" data-call="open_ax4_github_link">⚙️ ax4 GitHub</button>
+          <button class="pop-item" data-call="open_mod_guide">📘 Making a Mod Guide</button>
+        </div>
+      </div>
+
+      <div class="win-controls">
+        <button class="win-btn" id="winMinBtn" title="Minimize">─</button>
+        <button class="win-btn" id="winMaxBtn" title="Maximize">□</button>
+        <button class="win-btn win-close" id="winCloseBtn" title="Close">✕</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Stage -->
+  <main class="stage" id="stage">
+    <!-- Global Page Error Banner -->
+    <div class="error-banner hidden" id="globalErrorBanner">
+      <div class="error-banner-body">
+        <span class="error-icon">⚠</span>
+        <span id="globalErrorText"></span>
+      </div>
+      <div class="error-banner-actions">
+        <button class="btn btn-ghost btn-sm" id="globalErrorLogsBtn">Open logs</button>
+        <button class="btn btn-ghost btn-sm" id="globalErrorDismissBtn">Dismiss</button>
+      </div>
+    </div>
+
+    <!-- PAGE 0: HOME -->
+    <section class="page active" data-page="0" id="page-0">
+      <div class="hero-card glass-panel">
+        <div class="hero-left">
+          <div class="hero-badges">
+            <span class="badge-pill badge-gold" id="homeInstallStatus">Checking...</span>
+            <span class="badge-pill badge-muted" id="homeVersionStatus"></span>
+          </div>
+          <h1 class="hero-title">Dungeon Rampage Haxe</h1>
+          <p class="hero-support" id="homeSupportText">Preparing launcher...</p>
+          <div class="hero-chips" id="homeLaunchParts"></div>
+        </div>
+
+        <div class="hero-actions">
+          <button class="play-btn" id="homePlayBtn">
+            <span class="play-btn-glow"></span>
+            <span class="play-btn-label" id="homePlayText">Play</span>
+          </button>
+          <div class="liquid-progress hidden" id="homeProgressTrack">
+            <div class="liquid-progress-fill" id="homeProgressFill"></div>
+          </div>
+          <button class="btn btn-glass btn-sm" id="homeCheckUpdatesBtn">Check for updates</button>
+        </div>
+      </div>
+
+      <!-- Home Notice Banner -->
+      <div class="notice-card glass-panel hidden" id="homeNoticeCard">
+        <div class="notice-content">
+          <div class="notice-title" id="homeNoticeText"></div>
+          <div class="notice-detail" id="homeNoticeDetail"></div>
+          <div class="notice-link hidden" id="homeNoticeLinkRow">
+            <span id="homeNoticeLinkPrefix"></span>
+            <button class="link-inline" id="homeNoticeLinkBtn"></button>
+            <span id="homeNoticeLinkSuffix"></span>
+          </div>
+        </div>
+        <div class="notice-actions">
+          <div class="notice-dots hidden" id="homeNoticeDots"></div>
+          <button class="btn btn-warm btn-sm hidden" id="homeNoticeActionBtn"></button>
+          <button class="btn btn-ghost btn-sm hidden" id="homeNoticeDismissBtn">Hide</button>
+        </div>
+      </div>
+
+      <!-- Bento Overview -->
+      <div class="bento-grid">
+        <div class="bento-card glass-panel spotlight span-4" id="homeCardPerf">
+          <div class="bento-head">
+            <span>⚡ Performance Profile</span>
+            <span class="tag-pill tag-gold" id="homePerfPresetTag">Custom</span>
+          </div>
+          <p class="bento-desc" id="homePerfSummary">4K Textures</p>
+          <span class="bento-foot">Configure presets, GPU scale & threads →</span>
+        </div>
+
+        <div class="bento-card glass-panel spotlight span-4" id="homeCardMods">
+          <div class="bento-head">
+            <span>🧩 Installed Mods</span>
+            <span class="tag-pill tag-fire" id="homeModsBadgeTag">0 active</span>
+          </div>
+          <p class="bento-desc" id="homeModsSummary">Browse, toggle, reorder & update community mods.</p>
+          <span class="bento-foot">Open Mod Manager →</span>
+        </div>
+
+        <div class="bento-card glass-panel spotlight span-4" id="homeCardRecovery">
+          <div class="bento-head">
+            <span>🛠 Maintenance & Quick Actions</span>
+          </div>
+          <p class="bento-desc">Repair active installation or roll back to your previous version.</p>
+          <div class="bento-btn-row">
+            <button class="btn btn-glass btn-sm" id="homeReinstallBtn">Reinstall current</button>
+            <button class="btn btn-glass btn-sm" id="homeRestoreBtn">Restore previous</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 5: PERFORMANCE -->
+    <section class="page" data-page="5" id="page-5">
+      <div class="page-head">
+        <div>
+          <h2>⚡ Performance & Engine Optimization</h2>
+          <p class="page-sub" id="perfHardwareSummary">Detecting hardware...</p>
+        </div>
+        <span class="tag-pill tag-gold" id="perfActiveLabel">Custom</span>
+      </div>
+
+      <div class="glass-panel banner-info" id="perfRecommendationBox">
+        <div>
+          <div class="banner-title">Hardware Recommendation</div>
+          <div class="banner-text" id="perfHardwareRec">Analyzing CPU/GPU capabilities...</div>
+        </div>
+      </div>
+
+      <div class="glass-panel section-card">
+        <div class="section-head">
+          <h3>Performance Presets</h3>
+          <span class="muted-text" id="perfSummaryText"></span>
+        </div>
+        <div class="seg-grid cols-4" id="perfPresetGroup">
+          <button class="seg-btn" data-preset="0"><span>Custom</span></button>
+          <button class="seg-btn" data-preset="1"><span>Ultra-Low</span><small>Max FPS / Potato PC</small></button>
+          <button class="seg-btn" data-preset="2"><span>Balanced</span><small>Smooth & Crisp</small></button>
+          <button class="seg-btn" data-preset="3"><span>High Quality</span><small>4K Native</small></button>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="glass-panel section-card">
+          <h3>Texture Quality</h3>
+          <div class="seg-grid cols-3" id="perfTextureGroup">
+            <button class="seg-btn" data-tex="0"><span>4K Original</span></button>
+            <button class="seg-btn" data-tex="1"><span>2K Mip-Skip</span><small>-75% VRAM</small></button>
+            <button class="seg-btn" data-tex="2"><span>1K Mip-Skip</span><small>-94% VRAM</small></button>
+          </div>
+        </div>
+
+        <div class="glass-panel section-card">
+          <h3>GPU Render Scale</h3>
+          <div class="seg-grid cols-3" id="perfScaleGroup">
+            <button class="seg-btn" data-scale="0"><span>100% Native</span></button>
+            <button class="seg-btn" data-scale="1"><span>85% Scale</span><small>-28% GPU</small></button>
+            <button class="seg-btn" data-scale="2"><span>75% Scale</span><small>-44% GPU</small></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-panel section-card">
+        <h3>GPU & Frame-Time Controls</h3>
+        <div class="toggle-grid-2" id="perfGpuFlags">
+          <div class="toggle-row" data-flag="no_filters">
+            <div><div class="toggle-title">Disable Heavy GPU Filters <code>--no-filters</code></div><div class="toggle-desc">Skips glow, blur & drop-shadow render-target passes.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-flag="low_vfx">
+            <div><div class="toggle-title">Low Combat VFX <code>--low-vfx</code></div><div class="toggle-desc">Cuts heavy burst particles while keeping telegraphs readable.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-flag="freeze_bg_anims">
+            <div><div class="toggle-title">Freeze Background Animations <code>--freeze-bg-anims</code></div><div class="toggle-desc">Halts ambient torches, waterfalls & foliage loops.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-flag="no_prop_shadows">
+            <div><div class="toggle-title">Disable Prop Ground Shadows <code>--no-prop-shadows</code></div><div class="toggle-desc">Hides per-prop shadows to reduce draw calls.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-flag="fast_revive_tint">
+            <div><div class="toggle-title">Fast Revive Screen Tint <code>--fast-revive-tint</code></div><div class="toggle-desc">Replaces full-scene desaturation shader with lightweight tint quad.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-panel section-card">
+        <h3>Crowd & Runtime Boosts</h3>
+        <div class="toggle-grid-2" id="perfCrowdFlags">
+          <div class="toggle-row" data-cflag="crowd_boost">
+            <div><div class="toggle-title">Crowd Boost <code>--crowd-boost</code></div><div class="toggle-desc">Throttles dense monster loops (12+/25+ monsters) while keeping bosses & heroes full speed.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-cflag="floater_cap">
+            <div><div class="toggle-title">Damage Number Cap <code>--floater-cap</code></div><div class="toggle-desc">Caps simultaneous floating damage numbers at 28 and drops extra glow.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-cflag="hide_other_damage">
+            <div><div class="toggle-title">Hide Other Players' Damage <code>--hide-other-damage</code></div><div class="toggle-desc">Cuts floating combat text ~75% in 4-player co-op.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-cflag="quiet_logs">
+            <div><div class="toggle-title">Quiet Debug Logging <code>--quiet-logs</code></div><div class="toggle-desc">Stops noisy debug string allocations mid-fight (keeps info/warn/error).</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-cflag="light_input">
+            <div><div class="toggle-title">Light Input & Audio Spam <code>--light-input</code></div><div class="toggle-desc">Throttles hover checks to 30 Hz and deduplicates rapid AoE hitsounds.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-cflag="gc_tune">
+            <div><div class="toggle-title">Garbage Collector Tuning <code>--gc-tune</code></div><div class="toggle-desc">Gives memory collector extra headroom and cleans up between rooms.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-panel section-card">
+        <h3>CPU Worker Threads & Engine Executable</h3>
+        <div class="seg-row" id="perfThreadsGroup">
+          <button class="seg-btn" data-threads="-1">Auto</button>
+          <button class="seg-btn" data-threads="0">0 (Main)</button>
+          <button class="seg-btn" data-threads="1">1</button>
+          <button class="seg-btn" data-threads="2">2</button>
+          <button class="seg-btn" data-threads="3">3</button>
+          <button class="seg-btn" data-threads="4">4</button>
+        </div>
+        <div class="divider"></div>
+        <div class="engine-row">
+          <div class="engine-path" id="perfBinaryPath">Using installed release executable</div>
+          <div class="btn-row">
+            <button class="btn btn-glass btn-sm hidden" id="perfUseDetectedBtn">Use Optimized</button>
+            <button class="btn btn-glass btn-sm" id="perfBrowseBinaryBtn">Browse...</button>
+            <button class="btn btn-glass btn-sm hidden" id="perfClearBinaryBtn">Use Standard</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 6: ANALYZER -->
+    <section class="page" data-page="6" id="page-6">
+      <div class="page-head">
+        <div>
+          <h2>📊 Session Analyzer</h2>
+          <p class="page-sub" id="analyzerListSummary">0 sessions</p>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-glass btn-sm" id="analyzerSwapBtn">Swap ⇄</button>
+          <button class="btn btn-glass btn-sm" id="analyzerLatestBtn">Latest Pair</button>
+          <button class="btn btn-glass btn-sm" id="analyzerRefreshBtn">Refresh</button>
+          <button class="btn btn-warm btn-sm" id="analyzerCopyBtn">Copy Report</button>
+        </div>
+      </div>
+
+      <div class="glass-panel toolbar-row">
+        <input type="text" class="glass-input" id="analyzerSearchInput" placeholder="Search dungeon, date or session..." />
+        <label class="check-pill"><input type="checkbox" id="analyzerOnlyTelemetryChk" /> Telemetry only</label>
+        <label class="check-pill"><input type="checkbox" id="analyzerDungeonOnlyChk" /> Combat/Dungeon only</label>
+        <select class="glass-select" id="analyzerDungeonFilter"></select>
+      </div>
+
+      <div class="glass-panel verdict-banner" id="analyzerVerdictBox">
+        <div class="verdict-text" id="analyzerVerdictText">Select two sessions to compare.</div>
+        <span class="tag-pill tag-muted hidden" id="analyzerDiffMapsPill">Different maps</span>
+      </div>
+
+      <div class="glass-panel section-card" id="analyzerTableWrap">
+        <div class="cmp-table">
+          <div class="cmp-row cmp-head">
+            <div>METRIC</div>
+            <div><span class="tag-pill tag-info">OLD</span> <span id="anOldTitle">Old</span></div>
+            <div><span class="tag-pill tag-fire">NEW</span> <span id="anNewTitle">New</span></div>
+            <div class="right">DELTA</div>
+          </div>
+          <div id="analyzerMetricRows"></div>
+        </div>
+        <div class="health-row">
+          <div class="health-pill" id="anOldHealth"></div>
+          <div class="health-pill" id="anNewHealth"></div>
+        </div>
+        <div class="mod-breakdown hidden" id="anModBreakdown"></div>
+      </div>
+
+      <div class="glass-panel section-card">
+        <h3>Recorded Sessions</h3>
+        <div class="session-browser" id="analyzerSessionList"></div>
+      </div>
+    </section>
+
+    <!-- PAGE 1: OPTIONS -->
+    <section class="page" data-page="1" id="page-1">
+      <div class="page-head">
+        <div>
+          <h2>🎛️ Launch Options</h2>
+          <p class="page-sub">Frame rate cap, game flags and pre-launch wrapper command</p>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-glass btn-sm" id="optCancelBtn">Cancel</button>
+          <button class="btn btn-warm btn-sm" id="optSaveBtn">Save</button>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="glass-panel section-card compact-card">
+          <h3>Frame Rate</h3>
+          <p class="muted-text" id="optFrameRateNotice"></p>
+          <div id="optFrameRateControls">
+            <div class="seg-grid cols-3" id="optFpsModeGroup">
+              <button class="seg-btn" data-fpsmode="0">Auto</button>
+              <button class="seg-btn" data-fpsmode="1">Preset</button>
+              <button class="seg-btn" data-fpsmode="2">Custom</button>
+            </div>
+            <div class="preset-pills" id="optFpsPresets"></div>
+            <div class="input-group hidden" id="optCustomFpsWrap">
+              <label>Target FPS</label>
+              <input type="text" class="glass-input" id="optCustomFpsInput" placeholder="60" />
+              <span class="error-inline" id="optFpsError"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="glass-panel section-card compact-card">
+          <h3>Pre-Launch Command</h3>
+          <p class="muted-text">Optional wrapper or environment command run before the game starts.</p>
+          <input type="text" class="glass-input mono" id="optPreLaunchInput" placeholder="Optional wrapper command..." />
+          <span class="error-inline" id="optPreLaunchError"></span>
+        </div>
+      </div>
+
+      <div class="glass-panel section-card compact-card">
+        <div class="section-head">
+          <h3>Launch Arguments</h3>
+          <div class="seg-row" id="optArgsModeGroup">
+            <button class="seg-btn seg-sm" data-argsmode="0">Game defaults</button>
+            <button class="seg-btn seg-sm" data-argsmode="1">Recommended</button>
+            <button class="seg-btn seg-sm" data-argsmode="2">Custom</button>
+          </div>
+        </div>
+        <p class="muted-text" id="optArgsEmptyText"></p>
+        <div id="optArgsControls">
+          <div class="toggle-grid-2" id="optLaunchOptionsList"></div>
+          <div class="input-group hidden" id="optCustomArgsWrap">
+            <label>Custom game arguments</label>
+            <input type="text" class="glass-input mono" id="optCustomArgsInput" placeholder="--windowed ..." />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 3: MODS -->
+    <section class="page" data-page="3" id="page-3">
+      <div class="mods-deck glass-panel">
+        <div class="mods-deck-top">
+          <div class="tab-pills">
+            <button class="tab-pill active" id="modsTabInstalled">Installed</button>
+            <button class="tab-pill" id="modsTabCatalog">Catalog</button>
+          </div>
+          <input type="text" class="glass-input mods-search" id="modsSearchInput" placeholder="Search mods..." />
+          <select class="glass-select" id="modsSortSelect"></select>
+          <div class="btn-row">
+            <button class="btn btn-warm btn-sm hidden" id="modsUpdateAllBtn">Update all</button>
+            <button class="btn btn-glass btn-sm" id="modsInstallElsewhereBtn">+ Add</button>
+            <button class="btn btn-glass btn-sm" id="modsRefreshBtn">↻</button>
+            <div class="hud-menu-wrap">
+              <button class="btn btn-glass btn-sm" id="modsMoreBtn">⋯</button>
+              <div class="glass-popover hidden" id="modsMorePopover">
+                <button class="pop-item" id="modsEnableAllBtn">✓ Enable all</button>
+                <button class="pop-item" id="modsDisableAllBtn">✕ Disable all</button>
+                <button class="pop-item" id="modsOpenFolderBtn">📁 Open mods folder</button>
+                <button class="pop-item" id="modsGuideBtn">📘 Making a mod guide</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mods-deck-sub">
+          <div class="chip-row" id="modsFilterChips"></div>
+          <div class="mods-deck-right">
+            <label class="check-pill hidden" id="modsHideInstalledWrap"><input type="checkbox" id="modsHideInstalledChk" /> Hide installed</label>
+            <label class="check-pill hidden" id="modsHideDisabledWrap"><input type="checkbox" id="modsHideDisabledChk" /> Hide disabled</label>
+            <span class="muted-text" id="modsRunText"></span>
+            <span class="muted-text" id="modsIndexStatus"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="error-banner hidden" id="modsErrorBanner">
+        <span id="modsErrorText"></span>
+        <button class="btn btn-ghost btn-sm" id="modsErrorDismissBtn">Dismiss</button>
+      </div>
+
+      <div class="mods-grid" id="modsList"></div>
+    </section>
+
+    <!-- PAGE 2: VERSIONS -->
+    <section class="page" data-page="2" id="page-2">
+      <div class="page-head">
+        <div class="tab-pills">
+          <button class="tab-pill active" id="verTabDrh">DRH Releases</button>
+          <button class="tab-pill" id="verTabLauncher">DRH Launcher Releases</button>
+        </div>
+        <button class="btn btn-glass btn-sm" id="verRefreshBtn">Refresh</button>
+      </div>
+
+      <div class="split-view">
+        <div class="glass-panel split-list" id="verList"></div>
+        <div class="glass-panel split-detail">
+          <div class="detail-head">
+            <div>
+              <h3 id="verSelectedTitle">No release selected</h3>
+              <p class="muted-text" id="verSelectedDetail"></p>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-glass btn-sm" id="verOpenReleaseBtn">GitHub</button>
+              <button class="btn btn-warm btn-sm" id="verActionBtn">Install</button>
+            </div>
+          </div>
+          <div class="markdown-body" id="verChangelogBody"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 4: SETTINGS -->
+    <section class="page" data-page="4" id="page-4">
+      <div class="page-head">
+        <div class="tab-pills">
+          <button class="tab-pill active" data-settab="0">General</button>
+          <button class="tab-pill" data-settab="1">Logs</button>
+          <button class="tab-pill" data-settab="2">About</button>
+        </div>
+      </div>
+
+      <!-- Settings General -->
+      <div class="settings-pane active" id="settings-0">
+        <div class="glass-panel section-card">
+          <h3>Steam & Startup</h3>
+          <div class="toggle-list">
+            <div class="toggle-row" id="setSteamAutoRow">
+              <div><div class="toggle-title">Start Steam when the launcher opens</div><div class="toggle-desc">Launches Steam in the background automatically if not already running.</div></div>
+              <div class="switch"><div class="thumb"></div></div>
+            </div>
+            <div class="toggle-row" id="setOwnershipNoticeRow">
+              <div><div class="toggle-title">Show official Dungeon Rampage notice on Home</div><div class="toggle-desc">Reminds you if official DRH ownership isn't detected in this Steam library.</div></div>
+              <div class="switch"><div class="thumb"></div></div>
+            </div>
+            <div class="toggle-row" id="setPreviewsRow">
+              <div><div class="toggle-title">Offer DRH previews</div><div class="toggle-desc">Receive pre-release builds on Home when newer than the latest stable release.</div></div>
+              <div class="switch"><div class="thumb"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="glass-panel section-card">
+            <h3>Storage Folder</h3>
+            <p class="mono-path" id="setInstallPath"></p>
+            <button class="btn btn-glass btn-sm" id="setOpenInstallBtn">Open folder</button>
+          </div>
+          <div class="glass-panel section-card">
+            <h3>Download Cache Limit</h3>
+            <div class="stepper-row">
+              <button class="btn btn-glass btn-sm" id="setCacheDecBtn">−</button>
+              <input type="text" class="glass-input stepper-input" id="setCacheInput" />
+              <button class="btn btn-glass btn-sm" id="setCacheIncBtn">+</button>
+            </div>
+            <span class="error-inline" id="setCacheError"></span>
+          </div>
+        </div>
+
+        <div class="glass-panel section-card">
+          <div class="section-head">
+            <h3>Advanced</h3>
+            <button class="btn btn-ghost btn-sm" id="setToggleAdvancedBtn">Show details</button>
+          </div>
+          <div class="hidden" id="setAdvancedBody">
+            <p class="mono-path" id="setConfigPath"></p>
+            <button class="btn btn-glass btn-sm" id="setOpenConfigBtn">Open config folder</button>
+          </div>
+        </div>
+
+        <div class="sticky-save-bar">
+          <button class="btn btn-glass" id="setCancelBtn">Cancel</button>
+          <button class="btn btn-warm" id="setSaveBtn">Save</button>
+        </div>
+      </div>
+
+      <!-- Settings Logs -->
+      <div class="settings-pane" id="settings-1">
+        <div class="glass-panel toolbar-row">
+          <div class="tab-pills">
+            <button class="tab-pill active" id="logSrcLauncher">Launcher</button>
+            <button class="tab-pill" id="logSrcGame">Game sessions</button>
+          </div>
+          <span class="muted-text" id="logMetaText"></span>
+          <label class="check-pill hidden" id="logHideHaxeWrap"><input type="checkbox" id="logHideHaxeChk" /> Hide Haxe iteratee warnings</label>
+          <div class="btn-row">
+            <button class="btn btn-glass btn-sm" id="logCopyAllBtn">Copy all</button>
+            <button class="btn btn-glass btn-sm" id="logOpenFolderBtn">Logs folder</button>
+            <button class="btn btn-glass btn-sm hidden" id="logOpenSelectedBtn">Open file</button>
+            <button class="btn btn-glass btn-sm" id="logRefreshBtn">Refresh</button>
+          </div>
+        </div>
+        <div class="logs-layout">
+          <div class="glass-panel session-picker hidden" id="logSessionPicker"></div>
+          <div class="glass-panel log-viewer" id="logViewer"></div>
+        </div>
+      </div>
+
+      <!-- Settings About -->
+      <div class="settings-pane" id="settings-2">
+        <div class="bento-grid">
+          <div class="glass-panel bento-card span-6">
+            <h3>DRH Launcher</h3>
+            <p class="bento-desc">Version <strong id="aboutVersion">0.6.1</strong> • Built with <strong>Rust & WebView2 (Obsidian Forge)</strong> • GPL-3.0-or-later</p>
+          </div>
+          <div class="glass-panel bento-card span-6">
+            <h3>Dungeon Rampage Haxe</h3>
+            <p class="bento-desc">Haxe, ax4, OpenFL, Lime, libhxcpp, SWF, SteamWrap & hxScript.</p>
+          </div>
+          <div class="glass-panel bento-card span-12">
+            <h3>Community & Repositories</h3>
+            <div class="btn-row" style="margin-top:10px;">
+              <button class="btn btn-glass btn-sm" data-call="open_discord_link">Discord</button>
+              <button class="btn btn-glass btn-sm" data-call="open_drh_github_link">DRH GitHub</button>
+              <button class="btn btn-glass btn-sm" data-call="open_drhl_github_link">DRHL GitHub</button>
+              <button class="btn btn-glass btn-sm" data-call="open_ax4_github_link">ax4 GitHub</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Mod Detail Slide-Over Drawer -->
+  <div class="drawer-backdrop hidden" id="modDrawerBackdrop">
+    <aside class="glass-drawer" id="modDrawer">
+      <div class="drawer-head">
+        <div>
+          <h3 id="modDetailTitle">Mod</h3>
+          <p class="muted-text" id="modDetailMeta"></p>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="modDrawerCloseBtn">✕</button>
+      </div>
+      <div class="tag-row" id="modDetailTags"></div>
+      <p class="drawer-summary" id="modDetailDesc"></p>
+      <div class="drawer-actions">
+        <button class="btn btn-warm btn-sm" id="modDetailPrimaryBtn">Install</button>
+        <button class="btn btn-glass btn-sm hidden" id="modDetailUpdateBtn">Update</button>
+        <button class="btn btn-danger btn-sm hidden" id="modDetailUninstallBtn">Uninstall</button>
+        <button class="btn btn-glass btn-sm hidden" id="modDetailFolderBtn">Folder</button>
+        <button class="btn btn-glass btn-sm" id="modDetailRepoBtn">Repository</button>
+      </div>
+      <div class="markdown-body drawer-md" id="modDetailBlocks"></div>
+    </aside>
+  </div>
+
+  <!-- Modals -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <!-- Close Confirmation -->
+    <div class="glass-modal hidden" id="modalCloseConfirm">
+      <h3>Dungeon Rampage Haxe is running</h3>
+      <p>Closing the launcher will stop the running game session and save its log.</p>
+      <p class="error-inline" id="closeConfirmError"></p>
+      <div class="modal-actions">
+        <button class="btn btn-glass" id="closeCancelBtn">Keep playing</button>
+        <button class="btn btn-danger" id="closeConfirmBtn">Stop game & close</button>
+      </div>
+    </div>
+
+    <!-- Mods Disclosure -->
+    <div class="glass-modal hidden" id="modalModsDisclosure">
+      <h3>Before you play with mods</h3>
+      <ul class="modal-list">
+        <li>A mod is code that runs inside the game with full access to your PC. Catalog mods are open source and reviewed by hand; external mods are unreviewed.</li>
+        <li>You play on the same servers as unmodded DRH.</li>
+        <li>A DRH update can break a mod, and some mods may conflict.</li>
+        <li>Disabling all mods runs DRH cleanly without touching game files.</li>
+      </ul>
+      <div class="modal-actions">
+        <button class="btn btn-glass" id="disclosureCancelBtn">Cancel</button>
+        <button class="btn btn-warm" id="disclosureContinueBtn">Continue</button>
+      </div>
+    </div>
+
+    <!-- Mod Confirm -->
+    <div class="glass-modal hidden" id="modalModConfirm">
+      <h3 id="modConfirmTitle">Confirm</h3>
+      <p id="modConfirmText" class="pre-wrap"></p>
+      <div class="modal-actions">
+        <button class="btn btn-glass" id="modConfirmCancelBtn">Cancel</button>
+        <button class="btn btn-warm" id="modConfirmAcceptBtn">Confirm</button>
+      </div>
+    </div>
+
+    <!-- Mod Install Elsewhere -->
+    <div class="glass-modal hidden" id="modalModElsewhere">
+      <h3>Install mod from GitHub or Zip</h3>
+      <p>Only install external mods from sources you trust.</p>
+      <div class="input-row">
+        <input type="text" class="glass-input" id="modElsewhereInput" placeholder="https://github.com/owner/DRH-Mod-Name" />
+        <button class="btn btn-warm" id="modElsewhereLinkBtn">Install</button>
+      </div>
+      <div class="divider"></div>
+      <div class="modal-actions" style="justify-content: space-between;">
+        <button class="btn btn-glass" id="modElsewhereZipBtn">Choose a .zip file…</button>
+        <button class="btn btn-ghost" id="modElsewhereCancelBtn">Cancel</button>
+      </div>
+      <p class="muted-text" id="modElsewhereWorking"></p>
+      <p class="error-inline" id="modElsewhereError"></p>
+    </div>
+
+    <!-- Replace Version Confirm -->
+    <div class="glass-modal hidden" id="modalReplaceVersion">
+      <h3>Replace installed version?</h3>
+      <p id="replaceVersionText"></p>
+      <div class="modal-actions">
+        <button class="btn btn-glass" id="replaceVersionCancelBtn">Cancel</button>
+        <button class="btn btn-warm" id="replaceVersionConfirmBtn">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom Floating Glass Dock -->
+  <nav class="dock-wrap" id="dock">
+    <button class="dock-item active" data-page="0">🏠 <span>Home</span></button>
+    <button class="dock-item" data-page="5">⚡ <span>Performance</span></button>
+    <button class="dock-item" data-page="6">📊 <span>Analyzer</span></button>
+    <button class="dock-item" data-page="1">🎛️ <span>Options</span></button>
+    <button class="dock-item" data-page="3">🧩 <span>Mods</span> <span class="dock-badge hidden" id="dockModsBadge"></span></button>
+    <button class="dock-item" data-page="2">📦 <span>Versions</span></button>
+    <button class="dock-item" data-page="4">⚙️ <span>Settings</span></button>
+  </nav>
+
+  <div class="toast" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

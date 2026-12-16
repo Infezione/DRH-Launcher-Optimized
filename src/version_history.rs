@@ -17,7 +17,7 @@ use crate::platform::Platform;
 use crate::preview;
 use crate::release_source::ReleaseSource;
 use crate::{AppWindow, StatusKind, VersionEntryView, bytes, diagnostics, log_for_config};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use crate::slint::{ComponentHandle, ModelRc, VecModel};
 
 pub(crate) fn start_version_history_refresh(
     ui: &AppWindow,

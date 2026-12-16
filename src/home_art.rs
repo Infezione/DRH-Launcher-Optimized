@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use image::imageops::FilterType;
 use image::{ImageReader, Limits, Rgb, RgbImage};
-use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer};
+use crate::slint::{self, ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer};
 
 use crate::config::LauncherConfig;
 use crate::diagnostics::{self, LogLevel};

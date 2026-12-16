@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
+use crate::slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
 
 use crate::config::LauncherConfig;
 use crate::session_analyzer::{self, SessionCatalogEntry};
