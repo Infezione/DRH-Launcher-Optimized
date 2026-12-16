@@ -1,19 +1,29 @@
 <p align="center">
   <img src="assets/icons/app-icon-128.png" width="96" alt="DRH Launcher" />
 </p>
-<h1 align="center">DRH Launcher</h1>
+<h1 align="center">DRH Launcher Optimized</h1>
 
 <p align="center">
-Official launcher for <a href="https://github.com/Tutez64/Dungeon-Rampage-Haxe" target="_blank">Dungeon Rampage Haxe</a>.
-Install, update, and play DRH easily, with mods and options to customize your game.</p>
+  Optimized launcher for <a href="https://github.com/Tutez64/Dungeon-Rampage-Haxe" target="_blank">Dungeon Rampage Haxe</a> with <strong>Obsidian Forge UI</strong>, Performance Optimizer, Session Analyzer & Auto-Update.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Infezione/DRH-Launcher-Optimized/releases/latest/download/DRH-Launcher.exe">
+    <img src="https://img.shields.io/badge/DOWNLOAD_DRH--LAUNCHER.EXE-LATEST_RELEASE-e1502f?style=for-the-badge&logo=windows&logoColor=white" height="52" alt="Download DRH-Launcher.exe" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Infezione/DRH-Launcher-Optimized/releases/latest">View Latest Release &amp; Changelog</a>
+</p>
 
 ## Installation
 
-Download it for Windows, Linux, or macOS: [latest release](https://github.com/Tutez64/DRH-Launcher/releases/latest).
+Download the All-in-One Windows executable directly: [DRH-Launcher.exe (Latest Release)](https://github.com/Infezione/DRH-Launcher-Optimized/releases/latest/download/DRH-Launcher.exe) — or browse [all releases](https://github.com/Infezione/DRH-Launcher-Optimized/releases).
 
 ### Windows
 
-Run the `.exe` installer.
+Run `DRH-Launcher.exe` (portable All-in-One executable with the optimized engine bundled inside).
 
 If a **SmartScreen** window appears: choose **More info**, then **Run anyway**.
 
