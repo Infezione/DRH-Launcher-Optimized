@@ -197,9 +197,9 @@ jobs:
 
           echo "Applying V8.1 engine optimization patches..."
           git apply ../engine-patches/drh-v81.patch || git apply --3way ../engine-patches/drh-v81.patch
-          git -C submodules/openfl apply ../../engine-patches/openfl.patch
-          git -C submodules/ax4 apply ../../engine-patches/ax4.patch
-          git -C submodules/libhxcpp apply ../../engine-patches/libhxcpp.patch
+          git -C submodules/openfl apply ../../../engine-patches/openfl.patch
+          git -C submodules/ax4 apply ../../../engine-patches/ax4.patch
+          git -C submodules/libhxcpp apply ../../../engine-patches/libhxcpp.patch
 
       - name: Setup Haxelib & native cache
         if: steps.engine-cache.outputs.cache-hit != 'true' || needs.check.outputs.rebuild_engine == 'true'
