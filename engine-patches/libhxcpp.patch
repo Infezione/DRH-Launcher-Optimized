@@ -1,0 +1,41 @@
+diff --git a/src/hx/gc/Immix.cpp b/src/hx/gc/Immix.cpp
+index 2379898c..7645dd09 100644
+--- a/src/hx/gc/Immix.cpp
++++ b/src/hx/gc/Immix.cpp
+@@ -7132,11 +7132,14 @@ public:
+       #ifdef HXCPP_GC_GENERATIONAL_RUNTIME
+       if (generational)
+       {
+-         // TODO - include large too?
+-         int retained = mRowsInUse - oldRowsInUse;
+-         int space = mAllBlocks.size()*IMMIX_USEFUL_LINES - oldRowsInUse;
+-         if (space<retained)
++         ptrdiff_t retained = (ptrdiff_t)mRowsInUse - (ptrdiff_t)oldRowsInUse;
++         if (retained < 0)
++            retained = 0;
++         ptrdiff_t space = (ptrdiff_t)(mAllBlocks.size()*IMMIX_USEFUL_LINES) - (ptrdiff_t)oldRowsInUse;
++         if (space < retained)
+             space = retained;
++         if (space < 1)
++            space = 1;
+ 
+          mGenerationalRetainEstimate = (double)retained/(double)space;
+       }
+@@ -7146,7 +7149,7 @@ public:
+          mGenerationalRetainEstimate += (0.2-mGenerationalRetainEstimate)*0.25;
+       }
+ 
+-      double filled_ratio = (double)mRowsInUse/(double)(mAllBlocksCount*IMMIX_USEFUL_LINES);
++      double filled_ratio = mAllBlocksCount > 0 ? (double)mRowsInUse/(double)(mAllBlocksCount*IMMIX_USEFUL_LINES) : 0.0;
+       double after_gen = filled_ratio + (1.0-filled_ratio)*mGenerationalRetainEstimate;
+ 
+       if (after_gen<0.75)
+@@ -7169,7 +7172,7 @@ public:
+       if (!generational)
+       {
+          mLargeSinceFull = 0;
+-         mLargeFullBudget = std::max((mRowsInUse<<IMMIX_LINE_BITS) + mLargeAllocated, sLargeAllocSpaceFloor);
++         mLargeFullBudget = std::max(((size_t)mRowsInUse<<IMMIX_LINE_BITS) + mLargeAllocated, sLargeAllocSpaceFloor);
+       }
+       else if (mLargeSinceFull > mLargeFullBudget)
+          sGcMode = gcmFull;

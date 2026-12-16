@@ -1,0 +1,2532 @@
+import { LineEdit, Slider } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    min-width: 168px;
+    min-height: 42px;
+    border-radius: 6px;
+    background: !root.enabled ? Theme.accent-disabled : touch.pressed ? Theme.accent-primary-pressed : touch.has-hover ? Theme.accent-primary-hover : Theme.accent-primary;
+    animate background { duration: Theme.motion-fast; }
+
+    Text {
+        text: root.text;
+        color: root.enabled ? Theme.text-on-accent : Theme.text-disabled-on-accent;
+        font-size: Theme.text-size(15px);
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Home's main button: the one a player comes for, so it carries a gradient
+// and a glow that the other buttons do not.
+export component PlayButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    border-radius: 8px;
+    background: !root.enabled ? Theme.accent-disabled
+        : touch.pressed ? Theme.play-background-pressed
+        : touch.has-hover ? Theme.play-background-hover
+        : Theme.play-background;
+    drop-shadow-blur: 22px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: !root.enabled || touch.pressed ? Theme.play-glow-off
+        : touch.has-hover ? Theme.play-glow-hover
+        : Theme.play-glow;
+    animate background, drop-shadow-color { duration: Theme.motion-fast; }
+
+    Text {
+        text: root.text.to-uppercase();
+        color: root.enabled ? Theme.text-on-accent : Theme.text-disabled-on-accent;
+        font-family: Theme.title-font;
+        font-size: 17px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// How far an operation is, from 0 to 1. Below 0 it is not known: a segment
+// then runs along the bar for as long as it is shown. Its ends are square:
+// what holds it gives it its shape.
+export component ProgressBar inherits Rectangle {
+    in property <float> progress;
+
+    height: 4px;
+    background: Theme.progress-track;
+
+    if root.progress >= 0 : Rectangle {
+        x: 0px;
+        width: parent.width * min(root.progress, 1);
+        background: Theme.progress-fill;
+        // A download says how far it is about once a frame
+        // (`DOWNLOAD_PROGRESS_INTERVAL`), when data came in: lasting longer
+        // than the gap between two, each move runs into the next, and the bar
+        // does not stop on a slow or uneven connection.
+        animate width { duration: 150ms; easing: linear; }
+    }
+
+    // Cut at the bar's ends by hand, for the bar not to need a clip of its
+    // own.
+    if root.progress < 0 : Rectangle {
+        property <float> phase: Math.mod(animation-tick() / 1.4s, 1);
+        property <length> run: parent.width * 0.3;
+        property <length> head: (parent.width + self.run) * self.phase;
+
+        x: max(self.head - self.run, 0px);
+        width: min(self.head, parent.width) - self.x;
+        background: Theme.progress-fill;
+    }
+}
+
+// What an `if` shows fades in. Nothing fades out: the element is gone as soon
+// as its condition is false.
+export component Appear inherits Rectangle {
+    opacity: 0;
+    animate opacity { duration: Theme.motion-medium; easing: ease-out; }
+
+    init => {
+        self.opacity = 1;
+    }
+}
+
+export component SecondaryButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    callback clicked();
+
+    min-width: 142px;
+    min-height: 38px;
+    vertical-stretch: 0;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border-disabled : root.active || touch.has-hover ? Theme.accent-warm : Theme.border-accent-muted;
+    background: !root.enabled ? Theme.surface : touch.pressed ? Theme.surface-pressed : root.active ? Theme.surface-accent : touch.has-hover ? Theme.surface-accent : Theme.surface-raised;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    Text {
+        text: root.text;
+        color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+        font-size: Theme.text-size(14px);
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component StepperButton inherits Rectangle {
+    in property <string> text;
+    // In place of `text`, for a symbol the launcher's fonts lack: written,
+    // it has the system look for a font with it, at a cost (see Fonts in
+    // docs/architecture.md).
+    in property <image> icon;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 34px;
+    height: 34px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border-disabled : touch.has-hover ? Theme.accent-warm : Theme.border-accent-muted;
+    background: !root.enabled ? Theme.surface : touch.pressed ? Theme.surface-pressed : touch.has-hover ? Theme.surface-accent : Theme.surface-raised;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    if root.icon.width == 0 : Text {
+        text: root.text;
+        color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+        font-size: Theme.text-size(18px);
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    // As large as the character it stands for.
+    if root.icon.width > 0 : Image {
+        width: Theme.text-size(18px);
+        height: self.width;
+        source: root.icon;
+        colorize: root.enabled ? Theme.text-primary : Theme.text-disabled;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// What went wrong with the last action started on a page, at the top of
+// that page: the log has all of it. The text is cut to one line.
+export component ErrorBanner inherits Rectangle {
+    in property <string> text;
+    // A button that tries again, when there is one.
+    in property <string> action-text;
+    callback action();
+    callback open-logs();
+    callback dismiss();
+
+    height: 50px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.text-problem;
+    background: Theme.surface-selected;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 8px;
+
+        VerticalLayout {
+            alignment: center;
+
+            Image {
+                width: Theme.text-size(14px);
+                height: self.width;
+                source: @image-url("icons/warning.svg");
+                colorize: Theme.text-primary;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Theme.text-primary;
+            font-size: Theme.text-size(13px);
+            overflow: elide;
+            vertical-alignment: center;
+        }
+
+        if root.action-text != "" : VerticalLayout {
+            alignment: center;
+
+            SecondaryButton {
+                text: root.action-text;
+                clicked => {
+                    root.action();
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            SecondaryButton {
+                text: "Open logs";
+                clicked => {
+                    root.open-logs();
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            StepperButton {
+                icon: @image-url("icons/close.svg");
+                clicked => {
+                    root.dismiss();
+                }
+            }
+        }
+    }
+}
+
+export component DiscreteSlider inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in-out property <float> value: minimum;
+    callback changed(float);
+
+    private property <float> range: max(root.maximum - root.minimum, 1);
+    private property <float> snapped-value: root.enabled
+        ? round(max(root.minimum, min(root.maximum, root.value)))
+        : max(root.minimum, min(root.maximum, root.value));
+    private property <float> progress: (root.snapped-value - root.minimum) / root.range;
+
+    min-height: 24px;
+
+    rail := Rectangle {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        width: max(parent.width - 20px, 0px);
+        height: 4px;
+        border-radius: 2px;
+        background: root.enabled ? Theme.border-accent-muted : Theme.border-disabled;
+    }
+
+    Rectangle {
+        x: rail.x;
+        y: rail.y;
+        width: rail.width * root.progress;
+        height: rail.height;
+        border-radius: rail.border-radius;
+        background: root.enabled ? Theme.accent-primary : Theme.accent-disabled;
+    }
+
+    Rectangle {
+        x: rail.x + rail.width * root.progress - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        border-width: 2px;
+        border-color: root.enabled ? Theme.accent-primary-hover : Theme.border-disabled;
+        background: root.enabled ? Theme.accent-primary : Theme.accent-disabled;
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: root.enabled ? Theme.text-on-accent : Theme.text-disabled-on-accent;
+        }
+    }
+
+    input := Slider {
+        width: 100%;
+        height: 100%;
+        opacity: 0.001;
+        enabled: root.enabled;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: 1;
+        value <=> root.value;
+
+        changed(value) => {
+            let snapped = round(max(root.minimum, min(root.maximum, value)));
+            root.value = snapped;
+            root.changed(snapped);
+        }
+    }
+}
+
+// A button opening a menu: its arrow points down, and up while it is open.
+export component MenuButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+
+    min-width: 142px;
+    min-height: 38px;
+    vertical-stretch: 0;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent-warm : touch.has-hover ? Theme.accent-warm : Theme.border-accent-muted;
+    background: root.active ? Theme.surface-accent : touch.pressed ? Theme.surface-pressed : touch.has-hover ? Theme.surface-accent : Theme.surface-raised;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    Text {
+        text: root.text;
+        width: parent.width;
+        color: Theme.text-primary;
+        font-size: Theme.text-size(14px);
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    Path {
+        width: 14px;
+        height: 14px;
+        x: parent.width - self.width - 18px;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.active ? "M 1 7 L 5 3 L 9 7" : "M 1 3 L 5 7 L 9 3";
+        stroke: Theme.text-primary;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component HomeDiscordButton inherits Rectangle {
+    callback clicked();
+
+    width: 116px;
+    height: 36px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.home-community-border-hover : Theme.home-community-border;
+    background: touch.pressed ? Theme.home-community-pressed : touch.has-hover ? Theme.home-community-hover : Theme.home-community-background;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    HorizontalLayout {
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: 24px;
+        padding-left: 12px;
+        padding-right: 13px;
+        spacing: 8px;
+        alignment: center;
+
+        Rectangle {
+            width: 24px;
+            height: 24px;
+
+            Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                height: 20px;
+                source: @image-url("icons/discord.svg");
+                image-fit: contain;
+            }
+        }
+
+        Text {
+            text: "Discord";
+            color: Theme.text-primary;
+            font-size: Theme.text-size(13px);
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component HomeNoticeDot inherits Rectangle {
+    in property <bool> active;
+    callback clicked();
+
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: root.active ? Theme.accent-warm : Theme.text-disabled;
+    animate background { duration: Theme.motion-fast; }
+
+    TouchArea {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component HomeNoticeCard inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <int> count;
+    in property <int> index;
+    in property <bool> dismissible;
+    in property <string> dismiss-label: "Hide";
+    in property <string> action-label;
+    in property <bool> has-link;
+    in property <string> link-prefix;
+    in property <string> link-label;
+    in property <string> link-suffix;
+    in property <string> link-url;
+    property <bool> link-hovering: false;
+    property <bool> hovering: body.has-hover || root.link-hovering;
+    callback select(int);
+    callback dismiss();
+    callback action();
+    callback open-link(string);
+    callback show-tooltip(string, length, length);
+    callback hide-tooltip();
+
+    height: 32px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.home-panel-ring;
+    background: Theme.home-status-background;
+
+    changed hovering => {
+        if (root.hovering && root.detail != "") {
+            root.show-tooltip(root.detail, root.absolute-position.x + root.width / 2, root.absolute-position.y);
+        } else {
+            root.hide-tooltip();
+        }
+    }
+
+    changed text => {
+        if (root.hovering && root.detail != "") {
+            root.show-tooltip(root.detail, root.absolute-position.x + root.width / 2, root.absolute-position.y);
+        }
+    }
+
+    changed has-link => {
+        if (!root.has-link) {
+            root.link-hovering = false;
+        }
+    }
+
+    body := TouchArea {
+        mouse-cursor: MouseCursor.help;
+    }
+
+    HorizontalLayout {
+        z: 1;
+        width: parent.width;
+        height: parent.height;
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 8px;
+
+        if !root.has-link : Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            font-size: Theme.text-size(12px);
+            font-weight: 600;
+            color: Theme.accent-warm;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.has-link : HorizontalLayout {
+            horizontal-stretch: 1;
+
+            Text {
+                text: root.link-prefix;
+                font-size: Theme.text-size(12px);
+                font-weight: 600;
+                color: Theme.accent-warm;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                width: link-text.preferred-width;
+                height: parent.height;
+
+                link-text := Text {
+                    y: round((parent.height - self.preferred-height) / 2 / 1px) * 1px;
+                    text: root.link-label;
+                    font-size: Theme.text-size(12px);
+                    font-weight: 600;
+                    color: Theme.accent-warm;
+                }
+
+                Rectangle {
+                    y: link-text.y + link-text.height - 2px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.accent-warm;
+                }
+
+                TouchArea {
+                    y: link-text.y;
+                    height: link-text.height;
+                    mouse-cursor: MouseCursor.pointer;
+                    changed has-hover => {
+                        root.link-hovering = self.has-hover;
+                    }
+                    clicked => {
+                        root.hide-tooltip();
+                        root.open-link(root.link-url);
+                    }
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.link-suffix;
+                font-size: Theme.text-size(12px);
+                font-weight: 600;
+                color: Theme.accent-warm;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        if root.action-label != "" : Rectangle {
+            width: action-label-text.preferred-width + 20px;
+            height: parent.height;
+
+            Rectangle {
+                y: 5px;
+                height: parent.height - 10px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: action-touch.has-hover ? Theme.accent-warm : Theme.border-accent-muted;
+                background: action-touch.pressed ? Theme.surface-pressed : action-touch.has-hover ? Theme.surface-accent : Theme.surface-raised;
+                animate background, border-color { duration: Theme.motion-fast; }
+
+                action-label-text := Text {
+                    text: root.action-label;
+                    font-size: Theme.text-size(12px);
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                action-touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        root.hide-tooltip();
+                        root.action();
+                    }
+                }
+            }
+        }
+
+        if root.dismissible : Rectangle {
+            width: hide-label.preferred-width;
+            height: parent.height;
+
+            hide-label := Text {
+                text: root.dismiss-label;
+                font-size: Theme.text-size(12px);
+                font-weight: 700;
+                color: hide.has-hover ? Theme.text-title : Theme.text-secondary;
+                vertical-alignment: center;
+            }
+
+            hide := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => {
+                    root.hide-tooltip();
+                    root.dismiss();
+                }
+            }
+        }
+
+        if root.count > 1 : Rectangle {
+            width: dots.preferred-width;
+            height: parent.height;
+
+            dots := HorizontalLayout {
+                y: (parent.height - 8px) / 2;
+                height: 8px;
+                spacing: 6px;
+
+                HomeNoticeDot {
+                    active: root.index == 0;
+                    clicked => {
+                        root.select(0);
+                    }
+                }
+
+                HomeNoticeDot {
+                    active: root.index == 1;
+                    clicked => {
+                        root.select(1);
+                    }
+                }
+
+                if root.count > 2 : HomeNoticeDot {
+                    active: root.index == 2;
+                    clicked => {
+                        root.select(2);
+                    }
+                }
+
+                if root.count > 3 : HomeNoticeDot {
+                    active: root.index == 3;
+                    clicked => {
+                        root.select(3);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component HomePlayerCount inherits Rectangle {
+    in property <string> count;
+    in property <string> detail;
+    property <bool> live: root.count != "0";
+    property <bool> hovering: touch.has-hover;
+    callback show-tooltip(string, length, length);
+    callback hide-tooltip();
+
+    width: 116px;
+    height: 40px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.accent-warm : Theme.home-panel-ring;
+    background: Theme.home-icon-background;
+    animate border-color { duration: Theme.motion-fast; }
+
+    changed hovering => {
+        if (root.hovering && root.detail != "") {
+            root.show-tooltip(root.detail, root.absolute-position.x, root.absolute-position.y + root.height / 2);
+        } else {
+            root.hide-tooltip();
+        }
+    }
+
+    HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 8px;
+
+        Rectangle {
+            width: 14px;
+
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+
+                Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    background: root.live ? Theme.accent-warm : Theme.text-disabled;
+                    opacity: 0.22;
+                }
+
+                Rectangle {
+                    x: 4px;
+                    y: 4px;
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: root.live ? Theme.accent-warm : Theme.text-disabled;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+
+            Text {
+                height: 16px;
+                text: root.count;
+                color: Theme.text-title;
+                font-size: Theme.text-size(14px);
+                font-weight: 800;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Text {
+                height: 14px;
+                text: "IN-GAME";
+                color: Theme.text-secondary;
+                font-size: Theme.text-size(10px);
+                font-weight: 800;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.help;
+    }
+}
+
+export component GitHubButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    min-width: 112px;
+    height: 38px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.accent-warm : Theme.border-accent-muted;
+    background: touch.pressed ? Theme.surface-pressed : touch.has-hover ? Theme.surface-accent : Theme.surface-raised;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    HorizontalLayout {
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: 24px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: center;
+
+        Rectangle {
+            width: 24px;
+            height: 24px;
+
+            Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                height: 24px;
+                source: @image-url("icons/github.svg");
+                image-fit: contain;
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.text-primary;
+            font-size: Theme.text-size(14px);
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// What a page of the sidebar has to show since it was last open, as the
+// page itself marks it: a problem as its ⚠ labels, an update as the status
+// of a mod that has one, something new as the NEW of a mod new in the
+// catalog.
+export enum NavBadgeKind { none, problem, attention, discover }
+
+// A page of the sidebar. The selected one is marked by the sidebar's own
+// pill, which slides from one to the next, and not by a background here.
+export component NavButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> active;
+    // A word or a sign at the end of the row.
+    in property <string> badge;
+    in property <NavBadgeKind> badge-kind: NavBadgeKind.none;
+    property <bool> badge-shown: root.badge-kind != NavBadgeKind.none && root.badge != "";
+    callback clicked();
+
+    height: 42px;
+    border-radius: 6px;
+    background: !root.active && touch.has-hover ? Theme.surface-hover : transparent;
+    animate background { duration: Theme.motion-fast; }
+
+    Image {
+        x: 14px;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        source: root.icon;
+        colorize: root.active ? Theme.accent-warm : touch.has-hover ? Theme.text-primary : Theme.text-muted;
+        animate colorize { duration: Theme.motion-fast; }
+    }
+
+    Text {
+        text: root.text;
+        color: root.active || touch.has-hover ? Theme.text-primary : Theme.text-muted;
+        font-size: Theme.text-size(14px);
+        font-weight: root.active ? 700 : 600;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+        x: 42px;
+        width: parent.width - self.x - 10px - (root.badge-shown ? badge-pill.width + 6px : 0px);
+        animate color { duration: Theme.motion-fast; }
+    }
+
+    // Drawn as the Mods page draws the same thing: NEW filled as on a card,
+    // ⚠ outlined as a label, an update in the words of a card's status.
+    badge-pill := Rectangle {
+        visible: root.badge-shown;
+        height: root.badge-kind == NavBadgeKind.problem ? 20px : 18px;
+        width: root.badge-kind == NavBadgeKind.problem ? Theme.text-size(12px) + 12px : badge-label.preferred-width + (root.badge-kind == NavBadgeKind.attention ? 0px : 12px);
+        x: parent.width - self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 4px;
+        border-width: root.badge-kind == NavBadgeKind.problem ? 1px : 0px;
+        border-color: Theme.accent-warm;
+        background: root.badge-kind == NavBadgeKind.discover ? Theme.accent-warm : root.badge-kind == NavBadgeKind.problem ? Theme.surface-selected : transparent;
+
+        // The problem's ⚠ is drawn, as on a label.
+        if root.badge-kind == NavBadgeKind.problem : Image {
+            width: Theme.text-size(12px);
+            height: self.width;
+            source: @image-url("icons/warning.svg");
+            colorize: Theme.text-primary;
+        }
+
+        badge-label := Text {
+            text: root.badge-kind == NavBadgeKind.problem ? "" : root.badge;
+            color: root.badge-kind == NavBadgeKind.discover ? Theme.app-background : root.badge-kind == NavBadgeKind.problem ? Theme.text-primary : Theme.accent-warm;
+            font-size: Theme.text-size(root.badge-kind == NavBadgeKind.discover ? 10px : 11px);
+            font-weight: root.badge-kind == NavBadgeKind.discover ? 800 : 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+
+    min-width: 108px;
+    height: 36px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.active ? Theme.border-accent : Theme.border-muted;
+    background: root.active ? Theme.surface-selected : touch.has-hover ? Theme.surface-hover : Theme.panel-background;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    Text {
+        text: root.text;
+        color: root.active ? Theme.text-primary : Theme.text-muted;
+        font-size: Theme.text-size(13px);
+        font-weight: root.active ? 700 : 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component GameSessionButton inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> active;
+    callback clicked();
+
+    height: 58px;
+    border-radius: 6px;
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.border-accent;
+    background: root.active ? Theme.surface-selected : touch.has-hover ? Theme.surface-hover : transparent;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        spacing: 3px;
+
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: Theme.text-size(12px);
+            font-weight: root.active ? 700 : 600;
+            overflow: elide;
+        }
+
+        Text {
+            text: root.detail;
+            color: Theme.text-support;
+            font-size: Theme.text-size(11px);
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// What a status says, which sets its color: the player has it (gold),
+// something is to do or under way (orange), something went wrong (red), or
+// nothing to point out.
+export enum StatusKind { neutral, owned, attention, problem }
+
+// The color of a status of that kind.
+export global StatusColor {
+    public pure function of(kind: StatusKind) -> brush {
+        return kind == StatusKind.owned ? Theme.accent-gold
+            : kind == StatusKind.attention ? Theme.accent-warm
+            : kind == StatusKind.problem ? Theme.text-problem
+            : Theme.text-support;
+    }
+}
+
+export component VersionEntryButton inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> status;
+    in property <StatusKind> status-kind;
+    in property <bool> active;
+    callback clicked();
+
+    height: 72px;
+    border-radius: 6px;
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.border-accent;
+    background: root.active ? Theme.surface-selected : touch.has-hover ? Theme.surface-hover : transparent;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 10px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: Theme.text-size(13px);
+                font-weight: root.active ? 800 : 700;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.detail;
+                color: Theme.text-support;
+                font-size: Theme.text-size(11px);
+                overflow: elide;
+            }
+        }
+
+        Text {
+            text: root.status;
+            color: StatusColor.of(root.status-kind);
+            font-size: Theme.text-size(11px);
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component MarkdownBlock inherits Rectangle {
+    in property <styled-text> text;
+    in property <int> kind;
+    in property <string> target;
+    callback open-target(string);
+
+    property <bool> heading: root.kind >= 1 && root.kind <= 3;
+    property <bool> code: root.kind == 6;
+    property <bool> quote: root.kind == 7;
+    property <bool> rule: root.kind == 8;
+    property <bool> target-block: root.kind == 9;
+    property <bool> boxed: root.code || root.quote || root.target-block;
+
+    horizontal-stretch: 1;
+    height: root.rule ? 13px
+        : root.target-block ? markdown-text.preferred-height + target-text.preferred-height + 18px
+        : markdown-text.preferred-height + (root.heading ? 10px : root.boxed ? 12px : 6px);
+    border-radius: root.boxed ? 5px : 0px;
+    border-width: root.quote || root.target-block ? 1px : 0px;
+    border-color: root.target-block && touch.has-hover ? Theme.accent-warm : Theme.border-accent-muted;
+    background: root.target-block ? touch.pressed ? Theme.surface-pressed : touch.has-hover ? Theme.surface-accent : Theme.surface-raised
+        : root.code ? Theme.panel-background
+        : root.quote ? Theme.surface-raised
+        : transparent;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    if root.rule : Rectangle {
+        x: 0px;
+        y: 6px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.divider;
+    }
+
+    markdown-text := StyledText {
+        x: root.boxed ? 10px : 0px;
+        y: root.heading ? 5px : root.boxed ? 6px : 3px;
+        width: parent.width - self.x - (root.boxed ? 10px : 0px);
+        height: self.preferred-height;
+        text: root.text;
+        default-color: root.heading ? Theme.text-strong : root.code ? Theme.text-secondary : root.quote ? Theme.text-muted : root.target-block ? Theme.text-strong : Theme.text-body;
+        default-font-family: root.code ? "Hack" : "";
+        // Code is in Hack, which keeps its size.
+        default-font-size: root.code ? 13px : Theme.text-size(root.kind == 1 ? 18px : root.kind == 2 ? 16px : root.kind == 3 ? 14px : 13px);
+        link-color: Theme.accent-warm;
+        link-clicked(link) => {
+            root.open-target(link);
+        }
+    }
+
+    target-text := Text {
+        visible: root.target-block && root.target != "";
+        x: 10px;
+        y: markdown-text.y + markdown-text.preferred-height + 4px;
+        width: parent.width - 20px;
+        text: root.target;
+        color: Theme.text-secondary;
+        font-size: Theme.text-size(12px);
+        wrap: word-wrap;
+    }
+
+    touch := TouchArea {
+        enabled: root.target-block && root.target != "";
+        clicked => {
+            root.open-target(root.target);
+        }
+    }
+}
+
+export component CompactMetricBlock inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    property <length> horizontal-padding: 20px;
+
+    min-width: max(96px, max(label-measurement.preferred-width, value-measurement.preferred-width) + root.horizontal-padding);
+    min-height: 52px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    background: Theme.panel-background;
+
+    label-measurement := Text {
+        text: root.label;
+        font-size: Theme.text-size(11px);
+        font-weight: 700;
+        visible: false;
+    }
+
+    value-measurement := Text {
+        text: root.value;
+        font-size: Theme.text-size(13px);
+        visible: false;
+    }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 3px;
+
+        Text {
+            text: root.label;
+            font-size: Theme.text-size(11px);
+            font-weight: 700;
+            color: Theme.accent-warm;
+        }
+
+        Text {
+            text: root.value;
+            font-size: Theme.text-size(13px);
+            color: Theme.text-body;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// A word of the line Home's header shows under its title, saying what Play
+// launches: a link to the page that sets it, quiet until pointed at.
+export component HomeLaunchLink inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    width: label.preferred-width;
+    height: label.preferred-height;
+
+    label := Text {
+        text: root.text;
+        font-size: Theme.text-size(12px);
+        font-weight: 600;
+        color: touch.has-hover ? Theme.accent-warm : Theme.text-secondary;
+        animate color { duration: Theme.motion-fast; }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component LinkButton inherits Rectangle {
+    in property <string> text;
+    in property <int> icon-kind;
+    property <length> label-left-padding: 48px;
+    property <length> label-right-padding: 16px;
+    callback clicked();
+
+    min-width: max(120px, link-label-measurement.preferred-width + root.label-left-padding + root.label-right-padding);
+    min-height: 40px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.accent-warm : Theme.border-accent-muted;
+    background: touch.pressed ? Theme.surface-pressed : touch.has-hover ? Theme.surface-accent : Theme.surface-raised;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    link-label-measurement := Text {
+        text: root.text;
+        font-size: Theme.text-size(14px);
+        font-weight: 600;
+        visible: false;
+    }
+
+    HorizontalLayout {
+        y: (parent.height - self.height) / 2;
+        height: 32px;
+        width: parent.width;
+        padding-left: 14px;
+        padding-right: 16px;
+        spacing: 9px;
+        alignment: center;
+
+        Rectangle {
+            width: 32px;
+            height: 32px;
+
+            if root.icon-kind == 0 : Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                height: 24px;
+                source: @image-url("icons/discord.svg");
+                image-fit: contain;
+            }
+
+            if root.icon-kind == 1 : Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                height: 24px;
+                source: @image-url("icons/github.svg");
+                image-fit: contain;
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.text-primary;
+            font-size: Theme.text-size(14px);
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Equal-width columns that wrap: as many as fit (up to `max-columns`), sharing
+// the row's width. Each child binds `width: <flow>.cell-width`, and the caller
+// passes the widest child's `min-width` as `cell-min-width`. The children can't
+// be measured from in here: their width depends on it, which would loop. For
+// the same reason, the flow's own width must not come from its content: keep it
+// inside a ScrollView (or another fixed-width parent).
+export component EqualColumnFlow inherits Rectangle {
+    in property <length> cell-min-width;
+    in property <int> max-columns: 4;
+    in property <length> spacing: 8px;
+    property <int> columns: max(1, min(root.max-columns, floor((root.width + root.spacing) / (root.cell-min-width + root.spacing))));
+    out property <length> cell-width: (root.width - (root.columns - 1) * root.spacing) / root.columns;
+
+    horizontal-stretch: 1;
+    height: flow.preferred-height;
+
+    flow := FlexboxLayout {
+        width: parent.width;
+        spacing: root.spacing;
+        @children
+    }
+}
+
+export component SettingsCard inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    background: Theme.surface;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+
+        Text {
+            text: root.title;
+            font-family: Theme.title-font;
+            font-size: 14px;
+            color: Theme.accent-warm;
+        }
+
+        Text {
+            text: root.description;
+            font-size: Theme.text-size(13px);
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+
+        @children
+    }
+}
+
+export component SmallLabel inherits Text {
+    in property <string> label;
+
+    text: root.label;
+    font-size: Theme.text-size(12px);
+    font-weight: 700;
+    color: Theme.text-secondary;
+}
+
+export component SegmentedButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <bool> recommended: false;
+    callback clicked();
+
+    min-width: 132px;
+    height: 34px;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border-disabled : root.active ? Theme.accent-warm : Theme.border-muted;
+    background: !root.enabled ? Theme.surface : root.active ? Theme.surface-selected : touch.has-hover ? Theme.surface-hover : Theme.panel-background;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        padding-left: 8px;
+        padding-right: 8px;
+
+        Text {
+            text: root.text;
+            color: !root.enabled ? Theme.text-disabled : root.active ? Theme.text-primary : Theme.text-muted;
+            font-size: Theme.text-size(13px);
+            font-weight: root.active ? 700 : 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        if root.recommended : VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: seg-rec-lbl.preferred-width + 10px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: 1px;
+                border-color: Theme.accent-success;
+                background: Theme.surface-success;
+
+                seg-rec-lbl := Text {
+                    text: "★ Rec";
+                    color: Theme.accent-success;
+                    font-size: 9px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component CompactCheck inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    // Above and below its box: less next to a lower control.
+    in property <length> vertical-padding: 10px;
+    callback toggled(bool);
+
+    height: 18px + 2 * root.vertical-padding;
+    width: layout.preferred-width;
+
+    layout := HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        padding-top: root.vertical-padding;
+        padding-bottom: root.vertical-padding;
+
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: 3px;
+            border-width: 2px;
+            border-color: root.checked ? Theme.accent-warm : touch.has-hover ? Theme.border-accent-muted : Theme.border-neutral;
+            background: root.checked ? Theme.accent-primary : transparent;
+            animate background, border-color { duration: Theme.motion-fast; }
+
+            Text {
+                visible: root.checked;
+                text: "✓";
+                color: Theme.text-on-accent;
+                font-size: Theme.text-size(13px);
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: root.checked ? Theme.text-primary : Theme.text-muted;
+            font-size: Theme.text-size(13px);
+            font-weight: root.checked ? 700 : 600;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.toggled(!root.checked);
+        }
+    }
+}
+
+// Its texts must not bind `wrap`, even to `no-wrap` (the default): Slint's
+// FlexboxLayout (1.18, and still 1.19) would then size the row from the text
+// and ignore `height`.
+export component LaunchOptionToggle inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    // also a setting in the game's options
+    in property <bool> in-game;
+    // A step below the other texts: at their size, the longest option names
+    // no longer fit three to a row in a window of the default width.
+    property <length> label-size: Theme.text-size(12px);
+    property <length> badge-size: Theme.text-size(9px);
+    property <length> label-left-padding: 38px;
+    property <length> label-right-padding: 12px;
+    property <length> badge-width: root.in-game ? badge-measurement.preferred-width + 8px : 0px;
+    callback toggled(bool);
+
+    height: 38px;
+    min-width: max(112px, measurement.preferred-width + root.badge-width + root.label-left-padding + root.label-right-padding);
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent-warm : touch.has-hover ? Theme.border-accent-muted : Theme.border-muted;
+    background: root.checked ? Theme.surface-checked : touch.has-hover ? Theme.surface-hover : Theme.panel-background;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    measurement := Text {
+        text: root.text;
+        font-size: root.label-size;
+        font-weight: 700;
+        opacity: 0;
+    }
+
+    Rectangle {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: 3px;
+        border-width: 2px;
+        border-color: root.checked ? Theme.accent-warm : Theme.border-neutral;
+        background: root.checked ? Theme.accent-primary : transparent;
+        animate background, border-color { duration: Theme.motion-fast; }
+
+        Text {
+            visible: root.checked;
+            text: "✓";
+            color: Theme.text-on-accent;
+            font-size: Theme.text-size(13px);
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    badge-measurement := Text {
+        text: "IN GAME";
+        font-size: root.badge-size;
+        font-weight: 700;
+        opacity: 0;
+    }
+
+    if root.in-game : Text {
+        x: parent.width - root.label-right-padding - self.width;
+        width: badge-measurement.preferred-width;
+        text: "IN GAME";
+        color: Theme.text-support;
+        font-size: root.badge-size;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+
+    Text {
+        x: root.label-left-padding;
+        width: parent.width - root.label-left-padding - root.label-right-padding - root.badge-width;
+        text: root.text;
+        color: root.checked ? Theme.text-primary : Theme.text-muted;
+        font-size: root.label-size;
+        font-weight: root.checked ? 700 : 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.toggled(!root.checked);
+        }
+    }
+}
+
+export component InfoHint inherits Rectangle {
+    in property <string> text;
+    property <bool> hovering: touch.has-hover;
+    callback show-tooltip(string, length, length);
+    callback hide-tooltip();
+
+    z: 10;
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border-accent-muted;
+    background: touch.has-hover ? Theme.surface-accent : Theme.panel-background;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    Text {
+        text: "i";
+        color: Theme.text-primary;
+        font-size: Theme.text-size(12px);
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    changed hovering => {
+        if (root.hovering) {
+            root.show-tooltip(root.text, root.absolute-position.x, root.absolute-position.y);
+        } else {
+            root.hide-tooltip();
+        }
+    }
+
+    touch := TouchArea {}
+}
+
+export component AppLineEdit inherits Rectangle {
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in-out property <string> value;
+    // Enter was pressed.
+    callback accepted();
+
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    height: 34px;
+
+    input := LineEdit {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.enabled;
+        placeholder-text: root.placeholder;
+        text <=> root.value;
+        accepted => {
+            root.accepted();
+        }
+    }
+
+    Rectangle {
+        visible: input.has-focus;
+        width: parent.width;
+        height: input.height;
+        border-radius: 4px;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+}
+
+// One choice among a few names. The style's ComboBox draws its own focus
+// border and selection mark, which the theme cannot set.
+export component AppSelect inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    callback selected(int);
+    property <length> item-height: 30px;
+    property <length> menu-padding: 4px;
+    // Set from the menu, which a property outside it cannot read.
+    property <bool> menu-has-focus;
+
+    vertical-stretch: 0;
+    height: 34px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.border-accent : Theme.border-muted;
+    background: touch.pressed ? Theme.surface-pressed : touch.has-hover ? Theme.surface-accent : Theme.surface-raised;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    function choose(index: int) {
+        if (index != root.current-index && index >= 0 && index < root.model.length) {
+            root.current-index = index;
+            root.selected(index);
+        }
+    }
+
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) {
+                root.choose(root.current-index - 1);
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.choose(root.current-index + 1);
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == " ") {
+                menu.show();
+                return accept;
+            }
+            return reject;
+        }
+
+        touch := TouchArea {
+            clicked => {
+                focus.focus();
+                menu.show();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 8px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.model[root.current-index];
+            color: Theme.text-primary;
+            font-size: Theme.text-size(13px);
+            overflow: elide;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            Path {
+                width: 11px;
+                height: 11px;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                commands: "M 1 3 L 5 7 L 9 3";
+                stroke: Theme.text-support;
+                stroke-width: 1.6px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+    }
+
+    Rectangle {
+        visible: focus.has-focus || root.menu-has-focus;
+        border-radius: 4px;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        height: root.model.length * root.item-height + 2 * root.menu-padding;
+        close-policy: close-on-click-outside;
+        forward-focus: menu-focus;
+
+        menu-focus := FocusScope {
+            focus-changed-event => {
+                root.menu-has-focus = self.has-focus;
+            }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    root.choose(root.current-index - 1);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.choose(root.current-index + 1);
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == Key.Escape) {
+                    menu.close();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.border-accent-muted;
+                background: Theme.surface-raised;
+                drop-shadow-blur: 12px;
+                drop-shadow-offset-y: 4px;
+                drop-shadow-color: Theme.shadow-strong;
+
+                VerticalLayout {
+                    padding: root.menu-padding;
+
+                    for name[index] in root.model: Rectangle {
+                        height: root.item-height;
+                        border-radius: 4px;
+                        background: index == root.current-index ? Theme.surface-selected : item-touch.has-hover ? Theme.surface-accent : transparent;
+                        animate background { duration: Theme.motion-fast; }
+
+                        Text {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            text: name;
+                            color: index == root.current-index ? Theme.text-primary : Theme.text-body;
+                            font-size: Theme.text-size(13px);
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+
+                        item-touch := TouchArea {
+                            clicked => {
+                                root.choose(index);
+                                menu.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component NumericTextField inherits Rectangle {
+    in-out property <string> value;
+
+    width: 48px;
+    height: 34px;
+    border-radius: 6px;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.focus : Theme.border-accent-muted;
+    background: Theme.surface-raised;
+
+    input := TextInput {
+        x: 6px;
+        y: 0px;
+        width: parent.width - 12px;
+        height: parent.height;
+        text <=> root.value;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: Theme.text-primary;
+        font-size: Theme.text-size(14px);
+        font-weight: 700;
+    }
+}
+
+export component LaunchTextField inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in-out property <string> value;
+
+    horizontal-stretch: 1;
+    min-width: 260px;
+    min-height: 64px;
+
+    VerticalLayout {
+        spacing: 8px;
+
+        SmallLabel {
+            label: root.label;
+        }
+
+        AppLineEdit {
+            enabled: root.enabled;
+            placeholder: root.placeholder;
+            value <=> root.value;
+        }
+    }
+}
+
+// What a label tells: what the mod builds on, a risk in running it, or a
+// problem that may keep it from working.
+// info: what a mod is or does. warning: what may keep it from working, with
+// nothing to do about it yet. problem: what asks for an action. risk: what
+// the player should know before trusting it.
+export enum ModTagKind { info, warning, risk, problem }
+
+export struct ModTagView {
+    text: string,
+    tooltip: string,
+    kind: ModTagKind,
+}
+
+// A label on a mod; hovering it shows what it means.
+export component ModTag inherits Rectangle {
+    in property <ModTagView> tag;
+    property <bool> hovering: touch.has-hover;
+    callback show-tooltip(string, length, length);
+    callback hide-tooltip();
+
+    property <bool> problem: root.tag.kind == ModTagKind.problem;
+
+    height: 20px;
+    width: content.preferred-width;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.tag.kind == ModTagKind.problem ? Theme.accent-warm : root.tag.kind == ModTagKind.risk ? Theme.accent-primary : root.tag.kind == ModTagKind.warning ? Theme.text-warning : Theme.border-neutral;
+    background: root.tag.kind == ModTagKind.problem ? Theme.surface-selected : root.tag.kind == ModTagKind.risk ? Theme.surface-accent : transparent;
+
+    content := HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 3px;
+
+        // A problem asks for an action: its ⚠ comes before the words.
+        if root.problem : VerticalLayout {
+            alignment: center;
+
+            Image {
+                width: Theme.text-size(11px);
+                height: self.width;
+                source: @image-url("icons/warning.svg");
+                colorize: Theme.text-primary;
+            }
+        }
+
+        Text {
+            text: root.tag.text;
+            color: root.problem ? Theme.text-primary : root.tag.kind == ModTagKind.risk ? Theme.accent-primary-hover : root.tag.kind == ModTagKind.warning ? Theme.text-warning : Theme.text-support;
+            font-size: Theme.text-size(11px);
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    changed hovering => {
+        if (root.hovering && root.tag.tooltip != "") {
+            root.show-tooltip(root.tag.tooltip, root.absolute-position.x + root.width / 2, root.absolute-position.y);
+        } else {
+            root.hide-tooltip();
+        }
+    }
+
+    touch := TouchArea {}
+}
+
+// Who made a mod: the author it names, then the GitHub account it is
+// published from, which anyone can check.
+export component ModAuthor inherits Rectangle {
+    in property <string> author;
+    in property <string> owner;
+    in property <length> font-size: 11px;
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+
+        if root.author != "" : Text {
+            text: root.author;
+            color: Theme.text-support;
+            font-size: Theme.text-size(root.font-size);
+            overflow: elide;
+            vertical-alignment: center;
+        }
+
+        if root.owner != "" : HorizontalLayout {
+            spacing: 3px;
+            padding-left: root.author != "" ? 4px : 0px;
+
+            VerticalLayout {
+                alignment: center;
+
+                Image {
+                    width: Theme.text-size(root.font-size);
+                    height: Theme.text-size(root.font-size);
+                    source: @image-url("icons/github.svg");
+                    image-fit: contain;
+                    colorize: Theme.text-support;
+                }
+            }
+
+            Text {
+                text: root.owner;
+                color: Theme.text-support;
+                font-size: Theme.text-size(root.font-size);
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// A mod in the Catalog's grid.
+// What the index counts for a mod: its downloads, said in words on hover.
+component ModDownloads inherits Rectangle {
+    in property <string> text;
+    in property <string> tooltip;
+    property <bool> hovering: touch.has-hover;
+    callback show-tooltip(string, length, length);
+    callback hide-tooltip();
+
+    width: content.preferred-width;
+
+    content := HorizontalLayout {
+        spacing: 3px;
+
+        VerticalLayout {
+            alignment: center;
+
+            Image {
+                width: 11px;
+                height: 11px;
+                source: @image-url("icons/download.svg");
+                image-fit: contain;
+                colorize: Theme.text-support;
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.text-support;
+            font-size: Theme.text-size(11px);
+            vertical-alignment: center;
+        }
+    }
+
+    changed hovering => {
+        if (root.hovering && root.tooltip != "") {
+            root.show-tooltip(root.tooltip, root.absolute-position.x + root.width / 2, root.absolute-position.y);
+        } else {
+            root.hide-tooltip();
+        }
+    }
+
+    touch := TouchArea {}
+}
+
+export component ModCard inherits Rectangle {
+    in property <string> name;
+    in property <string> summary;
+    in property <string> author;
+    in property <string> owner;
+    in property <ModTagView> uses;
+    in property <[ModTagView]> tags;
+    in property <string> status;
+    in property <StatusKind> status-kind;
+    in property <string> downloads;
+    in property <string> downloads-tip;
+    in property <string> date;
+    // It joined the catalog since the user last had it listed.
+    in property <bool> is-new;
+    callback clicked();
+    callback show-tooltip(string, length, length);
+    callback hide-tooltip();
+
+    height: 132px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.border-accent : Theme.border-muted;
+    background: touch.has-hover ? Theme.surface-hover : Theme.panel-background;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            // The name takes what it needs, for the mark to follow it.
+            Text {
+                horizontal-stretch: 0;
+                text: root.name;
+                color: Theme.text-primary;
+                font-size: Theme.text-size(14px);
+                font-weight: 800;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+
+            // Filled, where the labels are outlined: not one more warning.
+            if root.is-new : VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    width: new-label.preferred-width + 12px;
+                    height: 18px;
+                    border-radius: 4px;
+                    background: Theme.accent-warm;
+
+                    new-label := Text {
+                        text: "NEW";
+                        color: Theme.app-background;
+                        font-size: Theme.text-size(10px);
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            if root.uses.text != "" : ModTag {
+                tag: root.uses;
+                show-tooltip(text, x, y) => {
+                    root.show-tooltip(text, x, y);
+                }
+                hide-tooltip => {
+                    root.hide-tooltip();
+                }
+            }
+        }
+
+        Text {
+            vertical-stretch: 1;
+            text: root.summary;
+            color: Theme.text-muted;
+            font-size: Theme.text-size(12px);
+            wrap: word-wrap;
+            overflow: elide;
+        }
+
+        // As high with labels as without, so every card lines up.
+        HorizontalLayout {
+            height: 20px;
+            spacing: 6px;
+
+            ModAuthor {
+                horizontal-stretch: 1;
+                author: root.author;
+                owner: root.owner;
+            }
+
+            if root.date != "" : Text {
+                text: root.date;
+                color: Theme.text-support;
+                font-size: Theme.text-size(11px);
+                vertical-alignment: center;
+            }
+
+            if root.downloads != "" : ModDownloads {
+                text: root.downloads;
+                tooltip: root.downloads-tip;
+                show-tooltip(text, x, y) => {
+                    root.show-tooltip(text, x, y);
+                }
+                hide-tooltip => {
+                    root.hide-tooltip();
+                }
+            }
+
+            for tag in root.tags: ModTag {
+                tag: tag;
+                show-tooltip(text, x, y) => {
+                    root.show-tooltip(text, x, y);
+                }
+                hide-tooltip => {
+                    root.hide-tooltip();
+                }
+            }
+
+            Text {
+                text: root.status;
+                color: StatusColor.of(root.status-kind);
+                font-size: Theme.text-size(11px);
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component SwitchToggle inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border-disabled
+        : root.checked ? Theme.accent-success
+        : touch.has-hover ? Theme.border-accent : Theme.border-subtle;
+    background: !root.enabled ? Theme.surface
+        : root.checked ? Theme.surface-success
+        : touch.has-hover ? Theme.surface-hover : Theme.surface-raised;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: !root.enabled ? Theme.text-disabled
+            : root.checked ? Theme.accent-success
+            : Theme.text-muted;
+        animate x, background { duration: Theme.motion-fast; easing: ease-out; }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled(!root.checked);
+        }
+    }
+}
+
+export component FilterChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: label.preferred-width + 24px;
+    height: 30px;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border-disabled
+        : root.active ? Theme.accent-warm
+        : touch.has-hover ? Theme.border-accent : Theme.border-muted;
+    background: !root.enabled ? Theme.surface
+        : root.active ? Theme.surface-selected
+        : touch.has-hover ? Theme.surface-hover : Theme.panel-background;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    label := Text {
+        x: 12px;
+        y: 0px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.text;
+        color: !root.enabled ? Theme.text-disabled
+            : root.active ? Theme.text-strong
+            : Theme.text-muted;
+        font-size: 12px;
+        font-weight: root.active ? 700 : 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component PresetCard inherits Rectangle {
+    in property <string> title;
+    in property <string> badge;
+    in property <string> description;
+    in property <bool> active: false;
+    in property <bool> recommended: false;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    min-height: 92px;
+    border-radius: 8px;
+    border-width: root.active ? 1.5px : 1px;
+    border-color: root.active ? Theme.accent-warm
+        : touch.has-hover ? Theme.border-accent : Theme.border-muted;
+    background: root.active ? Theme.surface-selected
+        : touch.has-hover ? Theme.surface-hover : Theme.panel-background;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 6px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.title;
+                color: root.active ? Theme.text-strong : Theme.text-primary;
+                font-size: 14px;
+                font-weight: 800;
+                vertical-alignment: center;
+            }
+
+            if root.recommended : Rectangle {
+                width: rec-text.preferred-width + 12px;
+                height: 20px;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.accent-success;
+                background: Theme.surface-success;
+
+                rec-text := Text {
+                    text: "★ Recommended";
+                    color: Theme.accent-success;
+                    font-size: 10px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.badge != "" : Rectangle {
+                width: badge-text.preferred-width + 12px;
+                height: 20px;
+                border-radius: 10px;
+                background: root.active ? Theme.accent-warm : Theme.surface-raised;
+
+                badge-text := Text {
+                    text: root.badge;
+                    color: root.active ? Theme.app-background : Theme.text-support;
+                    font-size: 10px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Text {
+            text: root.description;
+            color: Theme.text-muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component PerfToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <string> badge;
+    in property <bool> checked;
+    callback toggled(bool);
+
+    min-height: 58px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border-muted;
+    background: touch.has-hover ? Theme.surface-hover : Theme.surface;
+    animate background { duration: Theme.motion-fast; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled(!root.checked);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: root.title;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                if root.badge != "" : Rectangle {
+                    width: row-badge.preferred-width + 10px;
+                    height: 18px;
+                    border-radius: 4px;
+                    background: Theme.panel-background;
+
+                    row-badge := Text {
+                        text: root.badge;
+                        color: Theme.accent-info;
+                        font-size: 10px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Text {
+                text: root.description;
+                color: Theme.text-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            SwitchToggle {
+                checked: root.checked;
+                toggled(next) => {
+                    root.toggled(next);
+                }
+            }
+        }
+    }
+}
+
+// An installed mod: enabled or not and its place in the load order, without
+// opening its page.
+export component ModRow inherits Rectangle {
+    in property <string> name;
+    in property <string> version;
+    in property <string> summary;
+    in property <ModTagView> uses;
+    in property <[ModTagView]> tags;
+    in property <string> status;
+    in property <bool> enabled;
+    in property <bool> orderable;
+    in property <bool> can-move-up;
+    in property <bool> can-move-down;
+    in property <bool> busy;
+    callback clicked();
+    callback toggled();
+    callback moved(int);
+    callback show-tooltip(string, length, length);
+    callback hide-tooltip();
+
+    vertical-stretch: 0;
+    height: 64px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.border-accent : root.enabled ? Theme.border-subtle : Theme.border-muted;
+    background: touch.has-hover ? Theme.surface-hover : root.enabled ? Theme.panel-background : Theme.surface;
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    // Subtle status rail on the left edge.
+    Rectangle {
+        x: 0px;
+        y: 12px;
+        width: 3px;
+        height: parent.height - 24px;
+        border-radius: 1.5px;
+        background: root.enabled ? Theme.accent-success : transparent;
+        animate background { duration: Theme.motion-fast; }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 14px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: center;
+
+            SwitchToggle {
+                checked: root.enabled;
+                enabled: !root.busy;
+                toggled => {
+                    if !root.busy {
+                        root.toggled();
+                    }
+                }
+            }
+        }
+
+        // Disabled, it keeps its place, toned down.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            opacity: root.enabled ? 1 : 0.62;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: root.name;
+                    color: Theme.text-primary;
+                    font-size: Theme.text-size(14px);
+                    font-weight: 800;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+
+                if root.version != "" : Rectangle {
+                    width: ver-text.preferred-width + 10px;
+                    height: 18px;
+                    border-radius: 4px;
+                    background: Theme.surface-raised;
+
+                    ver-text := Text {
+                        text: root.version;
+                        color: Theme.text-support;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.status != "" : Rectangle {
+                    width: status-text.preferred-width + 10px;
+                    height: 18px;
+                    border-radius: 4px;
+                    background: Theme.surface-selected;
+
+                    status-text := Text {
+                        text: root.status;
+                        color: Theme.accent-warm;
+                        font-size: 10px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.summary != "" ? root.summary : "No description provided";
+                    color: Theme.text-muted;
+                    font-size: Theme.text-size(12px);
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+
+                if root.uses.text != "" : ModTag {
+                    tag: root.uses;
+                    show-tooltip(text, x, y) => {
+                        root.show-tooltip(text, x, y);
+                    }
+                    hide-tooltip => {
+                        root.hide-tooltip();
+                    }
+                }
+
+                for tag in root.tags: ModTag {
+                    tag: tag;
+                    show-tooltip(text, x, y) => {
+                        root.show-tooltip(text, x, y);
+                    }
+                    hide-tooltip => {
+                        root.hide-tooltip();
+                    }
+                }
+            }
+        }
+
+        if root.orderable : HorizontalLayout {
+            spacing: 4px;
+            alignment: center;
+
+            VerticalLayout {
+                alignment: center;
+
+                StepperButton {
+                    icon: @image-url("icons/triangle-up.svg");
+                    enabled: root.can-move-up && !root.busy;
+                    clicked => {
+                        root.moved(-1);
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                StepperButton {
+                    icon: @image-url("icons/triangle-down.svg");
+                    enabled: root.can-move-down && !root.busy;
+                    clicked => {
+                        root.moved(1);
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: "›";
+            color: touch.has-hover ? Theme.text-primary : Theme.text-support;
+            font-size: 18px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}

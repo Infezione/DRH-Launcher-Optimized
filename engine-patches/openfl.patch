@@ -1,0 +1,108 @@
+diff --git a/src/openfl/display3D/Context3D.hx b/src/openfl/display3D/Context3D.hx
+index f11de8d98..96edf3c50 100644
+--- a/src/openfl/display3D/Context3D.hx
++++ b/src/openfl/display3D/Context3D.hx
+@@ -264,9 +264,13 @@ import lime.math.Vector2;
+ 	@:noCompletion private var __backBufferWantsBestResolution:Bool;
+ 	@:noCompletion private var __backBufferWantsBestResolutionOnBrowserZoom:Bool;
+ 	@:noCompletion private var __cleared:Bool;
++	@:noCompletion public var __renderScale:Float = 1.0;
++	@:noCompletion private var __lastDisplayWidth:Int = 0;
++	@:noCompletion private var __lastDisplayHeight:Int = 0;
+ 	@:noCompletion private var __context:#if lime RenderContext #else Dynamic #end;
+ 	@:noCompletion private var __contextState:Context3DState;
+ 	@:noCompletion private var __renderStage3DProgram:Program3D;
++	@:noCompletion private var __renderStage3DLinearProgram:Program3D;
+ 	@:noCompletion private var __enableErrorChecking:Bool;
+ 	@:noCompletion private var __fragmentConstants:Float32Array;
+ 	@:noCompletion private var __frontBufferTexture:RectangleTexture;
+@@ -607,13 +611,19 @@ import lime.math.Vector2;
+ 		}
+ 		else
+ 		{
+-			if (__backBufferTexture == null || backBufferWidth != width || backBufferHeight != height || __backBufferPixelRatio != pixelRatio)
++			var scale = (__renderScale > 0.49 && __renderScale < 0.999) ? __renderScale : 1.0;
++			var bufWidth = scale < 1.0 ? Std.int(Math.max(32, Math.round(width * scale))) : width;
++			var bufHeight = scale < 1.0 ? Std.int(Math.max(32, Math.round(height * scale))) : height;
++			if (__backBufferTexture == null || backBufferWidth != bufWidth || backBufferHeight != bufHeight || __lastDisplayWidth != width
++				|| __lastDisplayHeight != height || __backBufferPixelRatio != pixelRatio)
+ 			{
+ 				if (__backBufferTexture != null) __backBufferTexture.dispose();
+ 				if (__frontBufferTexture != null) __frontBufferTexture.dispose();
+ 
+-				__backBufferTexture = createRectangleTexture(width, height, BGRA, true);
+-				__frontBufferTexture = createRectangleTexture(width, height, BGRA, true);
++				__backBufferTexture = createRectangleTexture(bufWidth, bufHeight, BGRA, true);
++				__frontBufferTexture = createRectangleTexture(bufWidth, bufHeight, BGRA, true);
++				__lastDisplayWidth = width;
++				__lastDisplayHeight = height;
+ 
+ 				if (__stage3D.__vertexBuffer == null)
+ 				{
+@@ -662,8 +672,8 @@ import lime.math.Vector2;
+ 				}
+ 			}
+ 
+-			backBufferWidth = width;
+-			backBufferHeight = height;
++			backBufferWidth = bufWidth;
++			backBufferHeight = bufHeight;
+ 
+ 			__backBufferPixelRatio = pixelRatio;
+ 			__backBufferAntiAlias = antiAlias;
+@@ -2026,6 +2036,7 @@ import lime.math.Vector2;
+ 		__backBufferTexture = null;
+ 		__context = null;
+ 		__renderStage3DProgram = null;
++		__renderStage3DLinearProgram = null;
+ 		__fragmentConstants = null;
+ 		__frontBufferTexture = null;
+ 		__positionScale = null;
+@@ -2600,19 +2611,39 @@ import lime.math.Vector2;
+ 		{
+ 			// if (!__stage.__renderer.__cleared) __stage.__renderer.__clear ();
+ 
+-			if (__renderStage3DProgram == null)
++			var program:Program3D;
++			if (context.__renderScale > 0.49 && context.__renderScale < 0.999)
+ 			{
+-				var vertexAssembler = new AGALMiniAssembler();
+-				vertexAssembler.assemble(Context3DProgramType.VERTEX, "m44 op, va0, vc0\n" + "mov v0, va1");
++				if (__renderStage3DLinearProgram == null)
++				{
++					var vertexAssembler = new AGALMiniAssembler();
++					vertexAssembler.assemble(Context3DProgramType.VERTEX, "m44 op, va0, vc0\n" + "mov v0, va1");
+ 
+-				var fragmentAssembler = new AGALMiniAssembler();
+-				fragmentAssembler.assemble(Context3DProgramType.FRAGMENT, "tex ft1, v0, fs0 <2d,nearest,nomip>\n" + "mov oc, ft1");
++					var fragmentAssembler = new AGALMiniAssembler();
++					fragmentAssembler.assemble(Context3DProgramType.FRAGMENT, "tex ft1, v0, fs0 <2d,linear,nomip>\n" + "mov oc, ft1");
+ 
+-				__renderStage3DProgram = createProgram();
+-				__renderStage3DProgram.upload(vertexAssembler.agalcode, fragmentAssembler.agalcode);
++					__renderStage3DLinearProgram = createProgram();
++					__renderStage3DLinearProgram.upload(vertexAssembler.agalcode, fragmentAssembler.agalcode);
++				}
++				program = __renderStage3DLinearProgram;
++			}
++			else
++			{
++				if (__renderStage3DProgram == null)
++				{
++					var vertexAssembler = new AGALMiniAssembler();
++					vertexAssembler.assemble(Context3DProgramType.VERTEX, "m44 op, va0, vc0\n" + "mov v0, va1");
++
++					var fragmentAssembler = new AGALMiniAssembler();
++					fragmentAssembler.assemble(Context3DProgramType.FRAGMENT, "tex ft1, v0, fs0 <2d,nearest,nomip>\n" + "mov oc, ft1");
++
++					__renderStage3DProgram = createProgram();
++					__renderStage3DProgram.upload(vertexAssembler.agalcode, fragmentAssembler.agalcode);
++				}
++				program = __renderStage3DProgram;
+ 			}
+ 
+-			setProgram(__renderStage3DProgram);
++			setProgram(program);
+ 
+ 			setBlendFactors(ONE, ZERO);
+ 			setColorMask(true, true, true, true);

@@ -1,0 +1,126 @@
+export global Theme {
+    out property <brush> app-background: #0f1014;
+    out property <brush> sidebar-background: #121116;
+    // The cards, lists and fields let a little of the page through, where
+    // the game's illustration shows behind the pages but Home.
+    out property <brush> panel-background: #151419d9;
+    out property <brush> surface: #17151ad9;
+    out property <brush> surface-raised: #20171a;
+    out property <brush> surface-hover: #211b1e;
+    out property <brush> surface-accent: #2b1816;
+    out property <brush> surface-pressed: #3a1c18;
+    out property <brush> surface-selected: #3a1f1b;
+    out property <brush> surface-checked: #2a1c18;
+    out property <brush> surface-success: #12291f;
+    out property <brush> divider: #30231f;
+    out property <brush> home-background: @linear-gradient(145deg, #171116 0%, #0f1014 48%, #141012 100%);
+    // Slint 1.19 blends gradient stops in premultiplied alpha: a color no longer
+    // darkens toward a transparent stop, which made these glows stronger and
+    // wider. Each gradient that fades to transparent keeps the stops it was
+    // designed with, and the ones added between them follow the earlier blending.
+    out property <brush> home-glow-hot: @radial-gradient(circle,
+        #d94b2b5e 0%, #b63b244c 14.7%, #9230203a 29.3%,
+        #6d251b2a 44%, #491d1919 54.7%, #2915160a 65.3%,
+        #0c0e1400 76%);
+    out property <brush> home-glow-warm: @radial-gradient(circle,
+        #f07a374d 0%, #ca632e42 15.3%, #a34c2636 30.7%,
+        #7d351d2b 46%, #58291a1d 56.7%, #341c170e 67.3%,
+        #0f101400 78%);
+    // Over the game's illustration, for Home's panel and its texts to stay
+    // the brightest things on the page.
+    out property <brush> home-art-scrim: @linear-gradient(180deg, #0f101452 0%, #0f101466 45%, #0f101499 100%);
+    // Over the same illustration behind the other pages: most of it at the
+    // top, where text sits on the page itself, less below.
+    out property <brush> page-art-scrim: @linear-gradient(180deg, #0f1014e6 0%, #0f1014d4 55%, #0f1014a8 100%);
+    out property <brush> home-panel-background: @linear-gradient(145deg, #24191de8 0%, #171419f5 58%, #121217fa 100%);
+    out property <brush> home-panel-sheen: @linear-gradient(90deg,
+        #f59e0b00 0%, #f59e0b88 48%, #ea580c55 65.3%,
+        #dc26262b 82.7%, #dc262600 100%);
+    out property <brush> home-panel-decoration: @radial-gradient(circle,
+        #c73e2948 0%, #a033243b 16%, #7d291f2e 32%,
+        #5e211a20 48%, #461d1a14 56.7%, #2f18190a 65.3%,
+        #14182200 74%);
+    out property <brush> home-panel-ring: #f59e0b38;
+    out property <brush> home-status-background: #0e1118d4;
+    out property <brush> home-icon-background: #171c28d9;
+    out property <brush> home-icon-border: #e58e3c;
+    out property <brush> home-community-background: #232742cc;
+    out property <brush> home-community-hover: #2e3457;
+    out property <brush> home-community-pressed: #1c2036;
+    out property <brush> home-community-border: #6e72b8;
+    out property <brush> home-community-border-hover: #9094e0;
+
+    out property <brush> border-muted: #252c3d;
+    out property <brush> border-subtle: #2e374d;
+    out property <brush> border-disabled: #313747;
+    out property <brush> border-accent-muted: #7a3e2b;
+    out property <brush> border-accent: #c9582e;
+    out property <brush> border-neutral: #7b8499;
+
+    out property <brush> accent-primary: #c73325;
+    out property <brush> accent-primary-hover: #e1502f;
+    out property <brush> accent-primary-pressed: #9f241c;
+    out property <brush> accent-disabled: #5b2723;
+    out property <brush> accent-warm: #f07a37;
+    out property <brush> accent-success: #22c55e;
+    out property <brush> accent-info: #38bdf8;
+    // The game's gold, from the frame of its icon: what the player has, in
+    // place (an installed version, a mod they have, a game up to date).
+    out property <brush> accent-gold: #f2b64a;
+    // What went wrong. Redder than the orange, and apart from it for
+    // color-blind eyes too: errors were once in an orange-red they could
+    // not tell from the accent.
+    out property <brush> text-problem: #ff6b7a;
+    // What may not work, with nothing to do about it yet: a muted yellow,
+    // which reads as a warning beside the orange of what asks for an action
+    // and stays apart from the gold of what the player has.
+    out property <brush> text-warning: #d9c27e;
+    out property <brush> focus: #e1502f;
+
+    out property <brush> text-primary: #f3f6fc;
+    out property <brush> text-strong: #ffffff;
+    out property <brush> text-on-accent: #fffaf5;
+    out property <brush> text-title: #f8fafc;
+    out property <brush> text-body: #d5dce8;
+    out property <brush> text-muted: #9aa6bd;
+    out property <brush> text-secondary: #eab308;
+    out property <brush> text-disabled: #646f85;
+    out property <brush> text-disabled-on-accent: #9e9390;
+    out property <brush> text-support: #8a96ad;
+
+    out property <brush> shadow-strong: #00000099;
+    out property <brush> modal-scrim: #05070bb8;
+
+    out property <brush> play-background: @linear-gradient(105deg, #cf3524 0%, #e04d28 52%, #f58229 100%);
+    out property <brush> play-background-hover: @linear-gradient(105deg, #e2402b 0%, #f05d2f 52%, #fb923c 100%);
+    out property <brush> play-background-pressed: @linear-gradient(105deg, #ab281b 0%, #bf3c1f 52%, #d16820 100%);
+    out property <brush> play-glow: #ea580c5c;
+    out property <brush> play-glow-hover: #f59e0b94;
+    out property <brush> play-glow-off: #ea580c00;
+
+    out property <brush> progress-track: #252c3d;
+    out property <brush> progress-fill: @linear-gradient(90deg, #dc2626 0%, #f59e0b 100%);
+
+    // The launcher's text font, bundled, in the spirit of the game's own
+    // (Futura). One variable file holds every weight from 100 to 900.
+    out property <string> text-font: "Outfit";
+    // How much larger its texts are set than the sizes the UI names. At one
+    // size its lowercase is 14% smaller than the system fonts it replaced
+    // (Noto Sans, Segoe UI), its capitals 5%: this makes up half the
+    // difference, which widens a text by as much and keeps the layouts.
+    out property <float> text-scale: 1.08;
+
+    // A size the UI names for text in `text-font`, scaled, on a whole pixel.
+    public pure function text-size(size: length) -> length {
+        return round(size * self.text-scale / 1px) * 1px;
+    }
+
+    // The titles' own font, bundled, in the spirit of the game's title
+    // lettering. It has one weight: a title sets no `font-weight`.
+    out property <string> title-font: "Wendy One";
+
+    // How long a color takes to follow the pointer, and how long what moves
+    // or appears takes to settle.
+    out property <duration> motion-fast: 120ms;
+    out property <duration> motion-medium: 180ms;
+}

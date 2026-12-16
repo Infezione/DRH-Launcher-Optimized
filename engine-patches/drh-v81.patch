@@ -1,0 +1,3962 @@
+diff --git a/src-modding/modding/Host.hx b/src-modding/modding/Host.hx
+index 1de65d5..d9ac86f 100644
+--- a/src-modding/modding/Host.hx
++++ b/src-modding/modding/Host.hx
+@@ -110,6 +110,14 @@ class Host {
+ 
+ 	static var parseErrors:Map<String, String> = new Map();
+ 
++	static var profTime:Map<String, Float> = new Map();
++
++	static var profFrames:Int = 0;
++
++	static var profWindowStart:Float = 0;
++
++	static var profHooked:Bool = false;
++
+ 	static function boot(stage:Stage, args:Array<String>):Void {
+ 		if (booted)
+ 			return;
+@@ -389,7 +397,10 @@ class Host {
+ 				continue;
+ 			try {
+ 				var handler:Dynamic = subscription.call;
+-				if (handler(event.keyCode) == true)
++				var t0 = haxe.Timer.stamp();
++				var keptHere = handler(event.keyCode) == true;
++				recordModTime(subscription.owner, haxe.Timer.stamp() - t0);
++				if (keptHere)
+ 					kept = true;
+ 			} catch (e:Dynamic) {
+ 				logNow("warn", "mod " + subscription.owner + ": " + KEY_DOWN + ": " + errorText(e));
+@@ -424,7 +435,9 @@ class Host {
+ 			if (!subscription.active)
+ 				continue;
+ 			try {
++				var t0 = haxe.Timer.stamp();
+ 				subscription.call(payload);
++				recordModTime(subscription.owner, haxe.Timer.stamp() - t0);
+ 			} catch (e:Dynamic) {
+ 				logNow("warn", "mod " + subscription.owner + ": " + event + ": " + errorText(e));
+ 			}
+@@ -852,7 +865,7 @@ class Host {
+ 
+ 	/** One layer per mod inside the shared overlay, stacked in load order. */
+ 	static function createLayer(id:String):Sprite {
+-		var layer = new Sprite();
++		var layer:Sprite = new ProfiledModSprite(id);
+ 		layer.name = "mod:" + id;
+ 		layer.mouseEnabled = false;
+ 		if (overlay != null)
+@@ -860,6 +873,62 @@ class Host {
+ 		return layer;
+ 	}
+ 
++	@:allow(modding.ProfiledModSprite)
++	static function recordModTime(id:String, seconds:Float):Void {
++		if (id == null || seconds <= 0)
++			return;
++		var prev = profTime.get(id);
++		profTime.set(id, prev == null ? seconds : prev + seconds);
++	}
++
++	static function onProfileFrame(_:Dynamic):Void {
++		var now = haxe.Timer.stamp();
++		if (profWindowStart <= 0) {
++			profWindowStart = now;
++			profFrames = 0;
++			return;
++		}
++		profFrames++;
++		var elapsed = now - profWindowStart;
++		if (elapsed < 60.0 || profFrames <= 0)
++			return;
++		var frames = profFrames;
++		var entries:Array<{id:String, ms:Float}> = [];
++		var totalMs:Float = 0;
++		for (id => secs in profTime) {
++			var msPerFrame = (secs * 1000.0) / frames;
++			totalMs += msPerFrame;
++			if (msPerFrame >= 0.01)
++				entries.push({id: id, ms: msPerFrame});
++		}
++		profTime.clear();
++		profFrames = 0;
++		profWindowStart = now;
++		if (totalMs < 0.01)
++			return;
++		entries.sort(function(a, b) return a.ms > b.ms ? -1 : a.ms < b.ms ? 1 : 0);
++		var parts = [
++			"mod_perf: " + Std.int(Math.round(elapsed)) + " s",
++			"total " + formatMs2(totalMs) + " ms/f"
++		];
++		var limit = entries.length < 5 ? entries.length : 5;
++		for (i in 0...limit) {
++			parts.push(entries[i].id + " " + formatMs2(entries[i].ms) + " ms/f");
++		}
++		brain.logger.Logger.info(parts.join(", "));
++	}
++
++	static function formatMs2(value:Float):String {
++		var rounded = Math.round(value * 100.0) / 100.0;
++		var s = Std.string(rounded);
++		var dot = s.indexOf(".");
++		if (dot < 0)
++			return s + ".00";
++		while (s.length - dot - 1 < 2)
++			s += "0";
++		return s;
++	}
++
+ 	/**
+ 	 * A failed mod goes quiet: every subscription it holds is cancelled and its overlay layer
+ 	 * leaves the stage. `onDispose` still runs at exit. Statics, files and threads stay as they are.
+@@ -967,6 +1036,11 @@ class Host {
+ 		overlay.mouseEnabled = false;
+ 		if (stage != null && overlay.parent == null)
+ 			stage.addChild(overlay);
++		if (!profHooked) {
++			profHooked = true;
++			profWindowStart = haxe.Timer.stamp();
++			overlay.addEventListener("enterFrame", onProfileFrame);
++		}
+ 	}
+ 
+ 	/** First failure wins, so a later interpreted-module note does not replace it. */
+@@ -1327,3 +1401,68 @@ private typedef LogLine = {
+ 	var level:String;
+ 	var text:String;
+ }
++
++private typedef ProfiledListener = {
++	var orig:Dynamic;
++	var wrapped:Dynamic;
++	var useCapture:Bool;
++}
++
++private class ProfiledModSprite extends Sprite {
++	var modId:String;
++
++	var tracked:Array<ProfiledListener> = [];
++
++	public function new(modId:String) {
++		super();
++		this.modId = modId;
++	}
++
++	override public function addEventListener<T>(type:openfl.events.EventType<T>, listener:T->Void, useCapture:Bool = false, priority:Int = 0,
++			useWeakReference:Bool = false):Void {
++		if (listener != null && Std.string(type) == "enterFrame") {
++			for (entry in tracked) {
++				if (entry.useCapture == useCapture && Reflect.compareMethods(entry.orig, listener)) {
++					super.addEventListener(type, entry.wrapped, useCapture, priority, useWeakReference);
++					return;
++				}
++			}
++			var owner = modId;
++			var orig:Dynamic = listener;
++			var wrapped:T->Void = cast function(e:Dynamic):Void {
++				var t0 = haxe.Timer.stamp();
++				try {
++					orig(e);
++				} catch (err:Dynamic) {
++					Host.recordModTime(owner, haxe.Timer.stamp() - t0);
++					#if cpp
++					cpp.Lib.rethrow(err);
++					#else
++					throw err;
++					#end
++				}
++				Host.recordModTime(owner, haxe.Timer.stamp() - t0);
++			};
++			tracked.push({orig: listener, wrapped: wrapped, useCapture: useCapture});
++			super.addEventListener(type, wrapped, useCapture, priority, useWeakReference);
++			return;
++		}
++		super.addEventListener(type, listener, useCapture, priority, useWeakReference);
++	}
++
++	override public function removeEventListener<T>(type:openfl.events.EventType<T>, listener:T->Void, useCapture:Bool = false):Void {
++		if (listener != null && Std.string(type) == "enterFrame") {
++			var i = tracked.length - 1;
++			while (i >= 0) {
++				var entry = tracked[i];
++				if (entry.useCapture == useCapture && Reflect.compareMethods(entry.orig, listener)) {
++					tracked.splice(i, 1);
++					super.removeEventListener(type, entry.wrapped, useCapture);
++					return;
++				}
++				i--;
++			}
++		}
++		super.removeEventListener(type, listener, useCapture);
++	}
++}
+diff --git a/src/DungeonBustersProject.hx b/src/DungeonBustersProject.hx
+index 0889c1a..55c8a1d 100644
+--- a/src/DungeonBustersProject.hx
++++ b/src/DungeonBustersProject.hx
+@@ -4,6 +4,7 @@ import brain.event.EventListeners;
+ import brain.GameEntry;
+ import brain.logger.Logger;
+ import brain.render.tweens.TweeningProxy;
++import brain.utils.PerfOptions;
+ import brain.utils.TextUtil;
+ import dBGlobals.DBGlobal;
+ import facade.DBFacade;
+@@ -32,6 +33,7 @@ class DungeonBustersProject extends GameEntry {
+ 		EventListeners.add(this.loaderInfo.uncaughtErrorEvents, "uncaughtError", onUncaughtError);
+ 		EventListeners.add(NativeApplication.nativeApplication, "exiting", onModsExiting);
+ 		#if cpp
++		PerfOptions.apply(cast Sys.args(), false);
+ 		Host.boot(stage, Sys.args());
+ 		#end
+ 		stage.scaleMode = "noScale";
+@@ -117,6 +119,7 @@ class DungeonBustersProject extends GameEntry {
+ 		var _loc3_ = 0;
+ 		var _loc2_:String = null;
+ 		TestResourceLocator.apply(arguments);
++		PerfOptions.apply(arguments, true);
+ 		mDBFacade.featureFlags.loadFeatureFlagValuesFromCli(arguments);
+ 		LaunchWindowOptions.apply(stage, mDBFacade.featureFlags, arguments);
+ 		var _loc4_ = 0;
+diff --git a/src/actor/ActorMousePicker.hx b/src/actor/ActorMousePicker.hx
+index 1c67554..d24a49b 100644
+--- a/src/actor/ActorMousePicker.hx
++++ b/src/actor/ActorMousePicker.hx
+@@ -49,6 +49,8 @@ class ActorMousePicker {
+ 
+ 	var mHistory:Array<ASAny>;
+ 
++	var mLastPickMs:Int = 0;
++
+ 	public var pointerOverride:Point;
+ 
+ 	public function new(facade:DBFacade) {
+@@ -187,6 +189,15 @@ class ActorMousePicker {
+ 		if (!sPointerOnStage) {
+ 			return;
+ 		}
++		if (brain.utils.PerfOptions.lightInput) {
++			// Hovering is read about thirty times a second: it scans every actor on screen, and at 300+ FPS that was
++			// ten times more often than a hand moves. Clicks pick at once (onMouseDown and onMouseUp).
++			var now = flash.Lib.getTimer();
++			if (now - mLastPickMs < 33) {
++				return;
++			}
++			mLastPickMs = now;
++		}
+ 		if (pointerOverride != null) {
+ 			pickAt(pointerOverride.x, pointerOverride.y);
+ 			return;
+diff --git a/src/actor/ActorRenderer.hx b/src/actor/ActorRenderer.hx
+index 27f0543..31fef6f 100644
+--- a/src/actor/ActorRenderer.hx
++++ b/src/actor/ActorRenderer.hx
+@@ -214,6 +214,13 @@ class ActorRenderer extends Sprite {
+ 		return new Rectangle(_loc6_, _loc4_, _loc8_ - _loc6_, _loc7_ - _loc4_);
+ 	}
+ 
++	/** True for an ordinary monster with Crowd Boost on: the performance options may thin out its effects (see CrowdPolicy). */
++	public var isCrowdMonster(get, never):Bool;
++
++	function get_isCrowdMonster():Bool {
++		return mStarlingRenderer != null && mStarlingRenderer.crowdEligible;
++	}
++
+ 	@:isVar public var rendererType(get, never):String;
+ 
+ 	public function get_rendererType():String {
+@@ -658,6 +665,7 @@ class ActorRenderer extends Sprite {
+ 			clearFlashRenderer();
+ 			mIsStarlingBound = false;
+ 			mStarlingRenderer = new StarlingActorRenderer(mDBFacade, movieClipClassName, 20);
++			mStarlingRenderer.crowdEligible = brain.utils.PerfOptions.crowdBoost && CrowdPolicy.isOrdinaryMonster(mActorGameObject, movieClipClassName);
+ 			resetContentRadius();
+ 			if (_loc28_ != null) {
+ 				_loc24_ = mStarlingRenderer.setStaticEnsemble(_loc28_, _loc22_);
+@@ -748,6 +756,7 @@ class ActorRenderer extends Sprite {
+ 			clearFlashRenderer();
+ 			mIsStarlingBound = false;
+ 			mStarlingRenderer = new StarlingActorRenderer(mDBFacade, movieClipClassName, 20);
++			mStarlingRenderer.crowdEligible = brain.utils.PerfOptions.crowdBoost && CrowdPolicy.isOrdinaryMonster(mActorGameObject, movieClipClassName);
+ 			resetContentRadius();
+ 			mStarlingRenderer.enableMultiDirectionMode(_loc18_);
+ 			_loc17_ = _loc18_.sourceWidth;
+@@ -784,6 +793,7 @@ class ActorRenderer extends Sprite {
+ 		clearFlashRenderer();
+ 		mIsStarlingBound = false;
+ 		mStarlingRenderer = new StarlingActorRenderer(mDBFacade, movieClipClassName, 20);
++			mStarlingRenderer.crowdEligible = brain.utils.PerfOptions.crowdBoost && CrowdPolicy.isOrdinaryMonster(mActorGameObject, movieClipClassName);
+ 		resetContentRadius();
+ 		mStarlingRenderer.addAnimation("idle", _loc18_);
+ 		var _loc2_ = _loc18_.sourceWidth;
+diff --git a/src/actor/ActorView.hx b/src/actor/ActorView.hx
+index 29e2a35..10c6caf 100644
+--- a/src/actor/ActorView.hx
++++ b/src/actor/ActorView.hx
+@@ -274,7 +274,10 @@ class ActorView extends FloorView {
+ 	public function applyStatusTint(color:UInt, amount:Float) {
+ 		var _loc3_:EffectView;
+ 		var __ax4_iter_17:Vector<EffectView>;
+-		// a buff's tween calls this on every frame: a step under a 25th of the way is not seen
++		// In a heavy crowd, skip per-monster tint/flash updates on ordinary monsters so Starling keeps batching draw calls.
++		if (amount > 0 && actor.CrowdPolicy.heavy() && mBodyAnimRenderer != null && mBodyAnimRenderer.isCrowdMonster) {
++			return;
++		}
+ 		if (amount > 0 && mStatusTintAmount > 0 && color == mStatusTintColor && Math.abs(amount - mStatusTintAmount) < 0.04) {
+ 			return;
+ 		}
+diff --git a/src/actor/CrowdPolicy.hx b/src/actor/CrowdPolicy.hx
+new file mode 100644
+index 0000000..66cdf6b
+--- /dev/null
++++ b/src/actor/CrowdPolicy.hx
+@@ -0,0 +1,68 @@
++package actor;
++
++import brain.utils.PerfOptions;
++import distributedObjects.NPCGameObject;
++
++/**
++	What the performance options may thin out when many monsters are on screen, and what they must never touch.
++
++	Never touched, whatever the options: heroes, pets, bosses, and anything whose name says it is a bomb (the Health
++	Bomb and Party Bomb a player uses), a potion, a trap, a mine, an explosion, a telegraph or another warning, or a
++	pickup. Those are what a player reads the fight from.
++**/
++class CrowdPolicy {
++	/** Animated, ordinary monsters on screen above which the crowd options start to act. */
++	public static inline final HEAVY_THRESHOLD:Int = 12;
++
++	/** Above this many ordinary monsters on screen, looping animations step at third rate. */
++	public static inline final EXTREME_THRESHOLD:Int = 25;
++
++	/** How many eligible animations are playing now; kept by StarlingActorRenderer. */
++	public static var active:Int = 0;
++
++	static final PROTECTED_WORDS:Array<String> = [
++		"bomb", "potion", "mine", "trap", "explo", "blast", "fuse", "tnt", "dynamite", "barrel", "warn", "telegraph", "danger", "indicator", "aoe",
++		"hazard", "spike", "laser", "beam", "totem", "spawn", "portal", "boss", "heal", "revive", "loot", "chest", "door", "gift", "gem", "coin",
++		"shield", "buff", "curse", "ultimate", "special"
++	];
++
++	public static inline function heavy():Bool {
++		return PerfOptions.crowdBoost && active > HEAVY_THRESHOLD;
++	}
++
++	public static inline function animStepFrames():Int {
++		return (!PerfOptions.crowdBoost || active <= HEAVY_THRESHOLD) ? 1 : (active > EXTREME_THRESHOLD ? 3 : 2);
++	}
++
++	/** True when the name is one the options must leave alone. */
++	public static function isProtected(name:String):Bool {
++		if (name == null || name.length == 0) {
++			return false;
++		}
++		var lower = name.toLowerCase();
++		for (word in PROTECTED_WORDS) {
++			if (lower.indexOf(word) >= 0) {
++				return true;
++			}
++		}
++		return false;
++	}
++
++	/** True for an ordinary monster: the only actors the crowd options may thin out. */
++	public static function isOrdinaryMonster(actor:ActorGameObject, className:String):Bool {
++		if (actor == null || actor.isHeroType || actor.isPet) {
++			return false;
++		}
++		if (Std.isOfType(actor, NPCGameObject)) {
++			var npc:NPCGameObject = cast actor;
++			if (npc.gmNpc != null && npc.gmNpc.IsBoss) {
++				return false;
++			}
++		}
++		if (isProtected(className)) {
++			return false;
++		}
++		var data = actor.actorData;
++		return data == null || !isProtected(data.constant);
++	}
++}
+diff --git a/src/actor/DamageFloater.hx b/src/actor/DamageFloater.hx
+index 555135f..acadc3f 100644
+--- a/src/actor/DamageFloater.hx
++++ b/src/actor/DamageFloater.hx
+@@ -77,6 +77,9 @@ class DamageFloater extends FloatingMessage {
+ 	public static function spawn(dbFacade:DBFacade, delta:Float, actorGameObject:ActorGameObject, holdDuration:UInt, totalDuration:UInt, scaleDampening:Float,
+ 			floatSpeed:Float, attackerIsOwner:Bool, attackeeIsOwner:Bool, isCriticalHit:Bool, effectiveness:Int, inType:UInt, movementType:String,
+ 			bystander:Bool = false) {
++		if (brain.utils.PerfOptions.hideOtherDamage && bystander && !attackeeIsOwner) {
++			return;
++		}
+ 		var _loc15_:DisplayObject = null;
+ 		if (StarlingOverlays.drawsFloaters(dbFacade)) {
+ 			describe(dbFacade, delta, inType, isCriticalHit, attackerIsOwner, attackeeIsOwner, effectiveness, sStyle, bystander);
+@@ -98,6 +101,9 @@ class DamageFloater extends FloatingMessage {
+ 	}
+ 
+ 	static function showEffectivenessFX(actor:ActorGameObject, effectiveness:Int) {
++		if (brain.utils.PerfOptions.lowVfx && CrowdPolicy.heavy() && !actor.isHeroType) {
++			return;
++		}
+ 		var _loc4_:String;
+ 		var _loc3_:Vector3D;
+ 		var _loc5_:Float;
+diff --git a/src/actor/StarlingActorRenderer.hx b/src/actor/StarlingActorRenderer.hx
+index ebab99e..75dc650 100644
+--- a/src/actor/StarlingActorRenderer.hx
++++ b/src/actor/StarlingActorRenderer.hx
+@@ -46,6 +46,12 @@ class StarlingActorRenderer {
+ 
+ 	static var sWarnedMissingLabels:ASObject;
+ 
++	static var sNextCrowdPhase:Int = 0;
++
++	static final sRangePointA:Point = new Point();
++
++	static final sRangePointB:Point = new Point();
++
+ 	var mDBFacade:DBFacade;
+ 
+ 	var mHolderName:String;
+@@ -80,6 +86,13 @@ class StarlingActorRenderer {
+ 
+ 	var mCulled:Bool = false;
+ 
++	/** An ordinary monster: in a crowd its looping animation may run at half rate (see CrowdPolicy). */
++	public var crowdEligible:Bool = false;
++
++	var mCrowdCounted:Bool = false;
++
++	var mCrowdPhase:Int = 0;
++
+ 	var mOffImage:Image;
+ 
+ 	var mFrameImage:Image;
+@@ -124,6 +137,7 @@ class StarlingActorRenderer {
+ 
+ 	public function new(dbFacade:DBFacade, holderName:String, layerIndex:Int) {
+ 		mDBFacade = dbFacade;
++		mCrowdPhase = sNextCrowdPhase++;
+ 		mHolderName = holderName;
+ 		mLayerIndex = layerIndex;
+ 		mAnimations = new Map();
+@@ -266,6 +280,7 @@ class StarlingActorRenderer {
+ 		mCurrentAnimation.currentFrame = clampFrame(startingFrame, _loc5_);
+ 		this.playRate = playRate;
+ 		mCurrentAnimation.play();
++		syncAnimationComposing();
+ 		joinJuggler();
+ 		return true;
+ 	}
+@@ -380,7 +395,7 @@ class StarlingActorRenderer {
+ 			updateFlipForHeading(value);
+ 			return value;
+ 		}
+-		var _loc6_ = getRangeForLabel(_loc7_, _loc10_);
++		var _loc6_ = getRangeForLabel(_loc7_, _loc10_, sRangePointA);
+ 		if (_loc6_.x < 0) {
+ 			return value;
+ 		}
+@@ -388,7 +403,7 @@ class StarlingActorRenderer {
+ 		if (mCurrentDirectionLabel != null) {
+ 			_loc5_ = mMultiDirectionAnimation.getFrame(mCurrentDirectionLabel);
+ 			if (_loc5_ >= 0) {
+-				_loc12_ = getRangeForLabel(mCurrentDirectionLabel, _loc5_);
++				_loc12_ = getRangeForLabel(mCurrentDirectionLabel, _loc5_, sRangePointB);
+ 				_loc3_ = ASCompat.floatToInt(mMultiDirectionAnimation.currentFrame - _loc12_.x);
+ 				if (_loc3_ < 0) {
+ 					_loc3_ = 0;
+@@ -532,6 +547,7 @@ class StarlingActorRenderer {
+ 		}
+ 		mVisible = value;
+ 		mContainer.visible = value && !mCulled;
++		syncAnimationComposing();
+ 		if (value) {
+ 			joinJuggler();
+ 		} else {
+@@ -543,6 +559,7 @@ class StarlingActorRenderer {
+ 	public function setVisibility(visible:Bool, culled:Bool) {
+ 		if (mCulled != culled) {
+ 			mCulled = culled;
++			syncAnimationComposing();
+ 			if (mVisible == visible) {
+ 				joinJuggler();
+ 			}
+@@ -731,6 +748,7 @@ class StarlingActorRenderer {
+ 		if (!mLoop && mMultiDirectionAnimation.hasFrameLabel("noloop")) {
+ 			mMultiDirectionAnimation.loop = false;
+ 		}
++		syncAnimationComposing();
+ 		joinJuggler();
+ 		return true;
+ 	}
+@@ -908,12 +926,13 @@ class StarlingActorRenderer {
+ 	function getMultiDirectionSegmentRange(animName:String):Point {
+ 		var _loc5_:String = null;
+ 		if (mMultiDirectionAnimation == null) {
+-			return new Point(-1, -1);
++			sRangePointA.setTo(-1, -1);
++			return sRangePointA;
+ 		}
+ 		var _loc3_ = buildDirectionLabel(animName, mHeading);
+ 		var _loc2_ = mMultiDirectionAnimation.getFrame(_loc3_);
+ 		if (_loc2_ >= 0) {
+-			return getRangeForLabel(_loc3_, _loc2_);
++			return getRangeForLabel(_loc3_, _loc2_, sRangePointA);
+ 		}
+ 		var _loc4_:String;
+ 		final __ax4_iter_6 = mDirectionLabels;
+@@ -924,18 +943,21 @@ class StarlingActorRenderer {
+ 				if (_loc5_ != _loc3_) {
+ 					_loc2_ = mMultiDirectionAnimation.getFrame(_loc5_);
+ 					if (_loc2_ >= 0) {
+-						return getRangeForLabel(_loc5_, _loc2_);
++						return getRangeForLabel(_loc5_, _loc2_, sRangePointA);
+ 					}
+ 				}
+ 			}
+-		return new Point(-1, -1);
++		sRangePointA.setTo(-1, -1);
++		return sRangePointA;
+ 	}
+ 
+-	function getRangeForLabel(label:String, start:Int):Point {
++	function getRangeForLabel(label:String, start:Int, out:Point = null):Point {
+ 		var _loc3_ = mMultiDirectionAnimation.getNextLabel(label);
+ 		var _loc5_ = _loc3_ != null ? mMultiDirectionAnimation.getFrame(_loc3_) : -1;
+ 		var _loc4_ = (_loc5_ > start ? _loc5_ : mMultiDirectionAnimation.numFrames) - 1;
+-		return new Point(start, _loc4_);
++		var target = out != null ? out : sRangePointA;
++		target.setTo(start, _loc4_);
++		return target;
+ 	}
+ 
+ 	public function setFrameImage(texture:Texture) {
+@@ -1178,7 +1200,7 @@ class StarlingActorRenderer {
+ 	}
+ 
+ 	public function setHighlightFilter(color:UInt, alpha:Float = 8, blur:Float = 2, quality:Float = 1) {
+-		if (mContainer == null) {
++		if (mContainer == null || brain.utils.PerfOptions.noFilters) {
+ 			return;
+ 		}
+ 		if (mHighlightFilter == null) {
+@@ -1205,7 +1227,7 @@ class StarlingActorRenderer {
+ 	}
+ 
+ 	public function setPersistentGlowFilter(color:UInt, alpha:Float = 8, blur:Float = 2, quality:Float = 1) {
+-		if (mContainer == null) {
++		if (mContainer == null || brain.utils.PerfOptions.noFilters) {
+ 			return;
+ 		}
+ 		if (mPersistentGlowFilter == null) {
+@@ -1343,10 +1365,17 @@ class StarlingActorRenderer {
+ 		while (_loc1_.hasNext()) {
+ 			_loc2_ = ASCompat.dynamicAs(_loc1_.next(), Animation);
+ 			_loc2_.stop();
++			_loc2_.releaseToAtlasPool();
+ 			_loc2_.removeFromParent(true);
+ 		}
+ 		mAnimations.clear();
+ 		mAnimations = null;
++		if (mMultiDirectionAnimation != null) {
++			mMultiDirectionAnimation.stop();
++			mMultiDirectionAnimation.releaseToAtlasPool();
++			mMultiDirectionAnimation.removeFromParent(true);
++			mMultiDirectionAnimation = null;
++		}
+ 		mBaseFrameRates.clear();
+ 		mBaseFrameRates = null;
+ 		if (mOffImage != null) {
+@@ -1406,7 +1435,14 @@ class StarlingActorRenderer {
+ 		}
+ 	}
+ 
++	function syncAnimationComposing() {
++		if (mCurrentAnimation != null) {
++			mCurrentAnimation.composing = mVisible && !mCulled;
++		}
++	}
++
+ 	function joinJuggler() {
++		syncAnimationComposing();
+ 		if (mCurrentAnimation == null || !mVisible || !mCurrentAnimation.isAnimating) {
+ 			return;
+ 		}
+@@ -1417,6 +1453,23 @@ class StarlingActorRenderer {
+ 		if (!mDBFacade.starlingLayerManager.juggler.contains(mCurrentAnimation)) {
+ 			mDBFacade.starlingLayerManager.juggler.add(mCurrentAnimation);
+ 		}
++		updateCrowdState();
++	}
++
++	/** Tells the animation and the crowd count whether this is a looping animation of an ordinary monster. */
++	function updateCrowdState() {
++		var want = crowdEligible && mCurrentAnimation != null && isLooping;
++		if (mCurrentAnimation != null) {
++			mCurrentAnimation.crowdThrottle = want;
++			mCurrentAnimation.crowdPhase = mCrowdPhase;
++		}
++		if (want && !mCrowdCounted) {
++			mCrowdCounted = true;
++			CrowdPolicy.active++;
++		} else if (!want && mCrowdCounted) {
++			mCrowdCounted = false;
++			CrowdPolicy.active--;
++		}
+ 	}
+ 
+ 	@:isVar var isLooping(get, never):Bool;
+@@ -1426,6 +1479,13 @@ class StarlingActorRenderer {
+ 	}
+ 
+ 	function leaveJuggler() {
++		if (mCrowdCounted) {
++			mCrowdCounted = false;
++			CrowdPolicy.active--;
++		}
++		if (mCurrentAnimation != null) {
++			mCurrentAnimation.crowdThrottle = false;
++		}
+ 		if (mCurrentAnimation == null || mDBFacade == null) {
+ 			return;
+ 		}
+diff --git a/src/actor/starlingConvertedOverlay/StarlingOverlays.hx b/src/actor/starlingConvertedOverlay/StarlingOverlays.hx
+index a5c291d..07dd58b 100644
+--- a/src/actor/starlingConvertedOverlay/StarlingOverlays.hx
++++ b/src/actor/starlingConvertedOverlay/StarlingOverlays.hx
+@@ -116,6 +116,9 @@ class StarlingOverlays {
+ 		mPages = new BakedPages("world", 1024, 512);
+ 		mAboveFade = facade.sceneGraphManager.getLayer(46);
+ 		mWork = new LayerWorkComponent(facade, "StarlingOverlays");
++		for (_ in 0...32) {
++			mFloaterPool.push(new StarlingDamageFloater());
++		}
+ 		mWork.doEveryFrame(onFrame);
+ 	}
+ 
+@@ -171,7 +174,13 @@ class StarlingOverlays {
+ 		if (mFloaters.length >= 256) {
+ 			recycle(mFloaters.shift());
+ 		}
+-		var _loc9_ = newFloater(style);
++		var capped = brain.utils.PerfOptions.floaterCap;
++		if (capped) {
++			while (mFloaters.length >= 28) {
++				recycle(mFloaters.shift());
++			}
++		}
++		var _loc9_ = newFloater(style, capped);
+ 		var _loc10_ = mFacade.gameClock.tickLength;
+ 		_loc9_.start(rootX - mLayout.bitmapWidth * style.scale * 0.5, topY, style.scale, style.rotation, style.directionX, style.directionY,
+ 			holdTicks * _loc10_, totalTicks * _loc10_, scaleDampening, speed, buff);
+@@ -180,13 +189,13 @@ class StarlingOverlays {
+ 		return true;
+ 	}
+ 
+-	function newFloater(style:FloaterStyle):StarlingDamageFloater {
++	function newFloater(style:FloaterStyle, crowded:Bool = false):StarlingDamageFloater {
+ 		var _loc2_ = style.scale > 1.25;
+ 		var _loc3_ = mFloaterPool.length > 0 ? mFloaterPool.pop() : new StarlingDamageFloater();
+ 		_loc3_.visible = true;
+ 		_loc3_.big = _loc2_;
+ 		_loc3_.crit = style.crit;
+-		_loc3_.setFonts(_loc2_ ? mBigGlow : mGlow, _loc2_ ? mBigFill : mFill, critFont(_loc3_));
++		_loc3_.setFonts(crowded ? null : (_loc2_ ? mBigGlow : mGlow), _loc2_ ? mBigFill : mFill, critFont(_loc3_));
+ 		mLayout.place(_loc3_.setText(style.text, style.color));
+ 		_loc3_.placeRows(mLayout.inkX - mLayout.left, mLayout.inkY - mLayout.top, mLayout.labelScaleX, mLayout.labelScaleY);
+ 		return _loc3_;
+@@ -255,7 +264,7 @@ class StarlingOverlays {
+ 	@:allow(actor.starlingConvertedOverlay) function cellFor(key:String, source:DisplayObject, scale:Float, hide:Vector<DisplayObject>, keep:Bool):Int {
+ 		var _loc6_ = mPages.acquire(key);
+ 		if (_loc6_ == null) {
+-			if (mBakesLeft <= 0) {
++			if (mBakesLeft <= 0 || (brain.starling.swfConverter.BakeScheduler.fighting && !BakeBudget.withinFrameBudget(2))) {
+ 				return 1;
+ 			}
+ 			mBakesLeft = mBakesLeft - 1;
+@@ -329,6 +338,7 @@ class StarlingOverlays {
+ 			buildFonts();
+ 		}
+ 		mBakesLeft = 4;
++		BakeBudget.beginFrameBudget();
+ 		var _loc6_ = mFacade.camera;
+ 		var _loc4_ = _loc6_ != null && _loc6_.rotation == 0 && _loc6_._shakeRotation == 0;
+ 		mView = _loc4_ && _loc6_.targetObject != null && _loc6_.targetObject.parent != null ? _loc6_.visibleRectangle : null;
+diff --git a/src/brain/assetRepository/AssetCache.hx b/src/brain/assetRepository/AssetCache.hx
+index dcc090d..f708b24 100644
+--- a/src/brain/assetRepository/AssetCache.hx
++++ b/src/brain/assetRepository/AssetCache.hx
+@@ -67,6 +67,78 @@ final class AssetCache {
+ 		_loc6_ = null;
+ 	}
+ 
++	/** Evicts cached SpriteSheetAssets and dungeon-specific SWFs (environments/NPCs) while keeping UI, town, hero, weapon, shared, and audio caches intact. */
++	public function evictDungeonAssets():Int {
++		var evicted = 0;
++		var sheetAsset:SpriteSheetAsset = null;
++		var swfAsset:SwfAsset = null;
++		var keyStr:String = null;
++		var lowerKey:String = null;
++		var retained = new Map();
++		var dropKeys = new Vector<String>();
++		var iter = ASCompat.reinterpretAs(mCachedAssets.iterator(), IMapIterator);
++		while (iter.hasNext()) {
++			iter.next();
++			keyStr = ASCompat.asString(iter.key);
++			sheetAsset = ASCompat.dynamicAs(iter.current, SpriteSheetAsset);
++			if (sheetAsset != null) {
++				if (sheetAsset.cacheKey != null) {
++					dropKeys.push(sheetAsset.cacheKey);
++				}
++				sheetAsset.destroy();
++				evicted++;
++				continue;
++			}
++			swfAsset = ASCompat.dynamicAs(iter.current, SwfAsset);
++			if (swfAsset != null && isEvictableDungeonKey(keyStr)) {
++				swfAsset.destroy();
++				evicted++;
++				continue;
++			}
++			retained.add(keyStr, iter.current);
++		}
++		var i = (0 : UInt);
++		while (i < (dropKeys.length : UInt)) {
++			lowerKey = dropKeys[(i : Int)];
++			if (retained.hasKey(lowerKey)) {
++				var dropped = ASCompat.dynamicAs(retained.itemFor(lowerKey), SwfAsset);
++				if (dropped != null && isEvictableDungeonKey(lowerKey)) {
++					dropped.destroy();
++					retained.removeKey(lowerKey);
++					evicted++;
++				}
++			}
++			i++;
++		}
++		mCachedAssets.clear();
++		mCachedAssets = retained;
++		return evicted;
++	}
++
++	static function isEvictableDungeonKey(keyStr:String):Bool {
++		if (keyStr == null) {
++			return false;
++		}
++		var lower = StringTools.replace(keyStr.toLowerCase(), "\\", "/");
++		var isDungeonPath = lower.indexOf("art2d/environments/") != -1 || lower.indexOf("art2d/characters/npc/") != -1;
++		if (!isDungeonPath) {
++			return false;
++		}
++		if (lower.indexOf("shared") != -1
++			|| lower.indexOf("town") != -1
++			|| lower.indexOf("/ui") != -1
++			|| lower.indexOf("/hud") != -1
++			|| lower.indexOf("/hero") != -1
++			|| lower.indexOf("/weapon") != -1
++			|| lower.indexOf("sound") != -1
++			|| lower.indexOf("audio") != -1
++			|| lower.indexOf("effects") != -1
++			|| lower.indexOf("/fx/") != -1) {
++			return false;
++		}
++		return true;
++	}
++
+ 	public function Dump() {
+ 		var _loc2_:Asset = null;
+ 		var _loc1_ = ASCompat.reinterpretAs(mCachedAssets.iterator(), IMapIterator);
+diff --git a/src/brain/assetRepository/AssetLoader.hx b/src/brain/assetRepository/AssetLoader.hx
+index d1986e8..66de0ca 100644
+--- a/src/brain/assetRepository/AssetLoader.hx
++++ b/src/brain/assetRepository/AssetLoader.hx
+@@ -25,6 +25,8 @@ class AssetLoader {
+ 
+ 	static var mTrackedLoads:Set = new Set();
+ 
++	static final sMissingLocalPaths:haxe.ds.StringMap<Bool> = new haxe.ds.StringMap();
++
+ 	static var mloadersets:Vector<Loader> = new Vector();
+ 
+ 	var mAssetLoaderInfo:AssetLoaderInfo;
+@@ -141,6 +143,34 @@ class AssetLoader {
+ 	}
+ 
+ 	function loadAsset(facade:Facade, assetPath:String, useCache:Bool = true) {
++		#if cpp
++		var cleanPath = assetPath != null ? assetPath.split("?")[0] : null;
++		if (cleanPath != null && cleanPath.length > 0 && cleanPath.indexOf("://") == -1) {
++			var knownMissing = sMissingLocalPaths.exists(cleanPath);
++			if (!knownMissing) {
++				var resolved = resolveFile(cleanPath);
++				if ((resolved == null || !resolved.exists) && !sys.FileSystem.exists(cleanPath)) {
++					sMissingLocalPaths.set(cleanPath, true);
++					Logger.warn("AssetLoader: missing local asset (short-circuit): " + cleanPath);
++					knownMissing = true;
++				}
++			}
++			if (knownMissing) {
++				var info = mAssetLoaderInfo;
++				var onErr = mErrorCallback;
++				if (mFacade != null && mFacade.logicalWorkManager != null) {
++					mFacade.logicalWorkManager.doLater(0.01, function(_:brain.clock.GameClock) {
++						if (onErr != null && info != null) {
++							onErr(info);
++						}
++					}, false, "AssetLoader.missingAsset");
++				} else if (onErr != null && info != null) {
++					onErr(info);
++				}
++				return;
++			}
++		}
++		#end
+ 		var _loc5_:LoaderContext = null;
+ 		var _loc4_ = new URLRequest(assetPath);
+ 		if (useCache) {
+diff --git a/src/brain/assetRepository/AssetRepository.hx b/src/brain/assetRepository/AssetRepository.hx
+index c4b90bf..986c030 100644
+--- a/src/brain/assetRepository/AssetRepository.hx
++++ b/src/brain/assetRepository/AssetRepository.hx
+@@ -245,6 +245,10 @@ class AssetRepository {
+ 		mAssetCache.removeCacheForSpriteSheetAssets();
+ 	}
+ 
++	public static function purgeDungeonAssets():Int {
++		return mAssetCache != null ? mAssetCache.evictDungeonAssets() : 0;
++	}
++
+ 	public function removeFromCache(asset:Asset):Bool {
+ 		return mAssetCache.remove(asset);
+ 	}
+diff --git a/src/brain/assetRepository/AtfMipSkip.hx b/src/brain/assetRepository/AtfMipSkip.hx
+new file mode 100644
+index 0000000..c6eded2
+--- /dev/null
++++ b/src/brain/assetRepository/AtfMipSkip.hx
+@@ -0,0 +1,130 @@
++package brain.assetRepository;
++
++import flash.utils.ByteArray;
++
++class AtfMipSkip {
++	public static function process(data:ByteArray, quality:String):{data:ByteArray, mipScale:Float} {
++		if (data == null || (quality != "medium" && quality != "low") || data.length < 16) {
++			return {data: data, mipScale: 1};
++		}
++
++		var savedPos = data.position;
++		try {
++			if (data[0] != 65 || data[1] != 84 || data[2] != 70) { // "ATF"
++				return {data: data, mipScale: 1};
++			}
++
++			var isExtended = (data[6] == 255);
++			var version = isExtended ? (data[7] : Int) : 0;
++			var headerOffset = isExtended ? 12 : 6;
++			var gpuFormats = (version < 3) ? 3 : 4;
++			var blockLenBytes = (version == 0) ? 3 : 4;
++
++			if (data.length < headerOffset + 4) {
++				return {data: data, mipScale: 1};
++			}
++
++			var tdata = (data[headerOffset] : Int);
++			var isCubeMap = (tdata & 0x80) != 0;
++			var rawFmt = tdata & 0x7F;
++			// Only strip mips on raw block-compressed ATF formats (2, 3, 4, 5, 12, 13)
++			if (isCubeMap || !(rawFmt == 2 || rawFmt == 3 || rawFmt == 4 || rawFmt == 5 || rawFmt == 12 || rawFmt == 13)) {
++				return {data: data, mipScale: 1};
++			}
++
++			var log2w = (data[headerOffset + 1] : Int);
++			var log2h = (data[headerOffset + 2] : Int);
++			var mipCount = (data[headerOffset + 3] : Int);
++			if (isExtended && data[5] != 0) {
++				var onlyOne = ((data[5] : Int) & 1) == 1;
++				var count = ((data[5] : Int) >> 1) & 0x7F;
++				mipCount = onlyOne ? 1 : count;
++			}
++
++			var maxLog2 = log2w > log2h ? log2w : log2h;
++			var targetLog2 = (quality == "low") ? 10 : 11; // 1024px (low) or 2048px (medium)
++			var skip = maxLog2 - targetLog2;
++			if (skip <= 0) {
++				return {data: data, mipScale: 1};
++			}
++
++			var maxSafeSkip = mipCount - 1;
++			if (log2w - 2 < maxSafeSkip) {
++				maxSafeSkip = log2w - 2;
++			}
++			if (log2h - 2 < maxSafeSkip) {
++				maxSafeSkip = log2h - 2;
++			}
++			if (maxSafeSkip <= 0) {
++				return {data: data, mipScale: 1};
++			}
++			if (skip > maxSafeSkip) {
++				skip = maxSafeSkip;
++			}
++
++			var pos = headerOffset + 4;
++			var blocksToSkip = skip * gpuFormats;
++			var b = 0;
++			while (b < blocksToSkip) {
++				if (pos + blockLenBytes > (data.length : Int)) {
++					return {data: data, mipScale: 1};
++				}
++				var blockLen:Int = 0;
++				if (blockLenBytes == 3) {
++					blockLen = ((data[pos] : Int) << 16) | ((data[pos + 1] : Int) << 8) | (data[pos + 2] : Int);
++				} else {
++					var hi = (data[pos] : Int);
++					if (hi > 0x7F) {
++						return {data: data, mipScale: 1};
++					}
++					blockLen = (hi << 24) | ((data[pos + 1] : Int) << 16) | ((data[pos + 2] : Int) << 8) | (data[pos + 3] : Int);
++				}
++				pos += blockLenBytes;
++				if (blockLen < 0 || pos + blockLen > (data.length : Int)) {
++					return {data: data, mipScale: 1};
++				}
++				pos += blockLen;
++				b++;
++			}
++
++			var tailLen = (data.length : Int) - pos;
++			if (tailLen <= 0) {
++				return {data: data, mipScale: 1};
++			}
++
++			var newMips = mipCount - skip;
++			var newLog2w = log2w - skip;
++			var newLog2h = log2h - skip;
++			var totalDataLen = 4 + tailLen; // tdata + w + h + mips + remaining texture blocks
++			var extFlags = (data[5] : Int);
++
++			if (isExtended) {
++				data[8] = (totalDataLen >> 24) & 0xFF;
++				data[9] = (totalDataLen >> 16) & 0xFF;
++				data[10] = (totalDataLen >> 8) & 0xFF;
++				data[11] = totalDataLen & 0xFF;
++				if (extFlags != 0) {
++					data[5] = (newMips == 1) ? 1 : ((newMips & 0x7F) << 1);
++				}
++			} else {
++				data[3] = (totalDataLen >> 16) & 0xFF;
++				data[4] = (totalDataLen >> 8) & 0xFF;
++				data[5] = totalDataLen & 0xFF;
++			}
++			data[headerOffset + 1] = newLog2w & 0xFF;
++			data[headerOffset + 2] = newLog2h & 0xFF;
++			data[headerOffset + 3] = newMips & 0xFF;
++
++			// Shift remaining texture mip blocks in-place (headerOffset + 4 < pos always holds)
++			data.position = (headerOffset + 4 : UInt);
++			data.writeBytes(data, (pos : UInt), (tailLen : UInt));
++			data.length = (headerOffset + 4 + tailLen : UInt);
++			data.position = 0;
++
++			return {data: data, mipScale: Math.pow(2, skip)};
++		} catch (_:Dynamic) {
++			data.position = savedPos;
++			return {data: data, mipScale: 1};
++		}
++	}
++}
+diff --git a/src/brain/assetRepository/SafeAtfTextureFactory.hx b/src/brain/assetRepository/SafeAtfTextureFactory.hx
+index 22ab3e0..6547f71 100644
+--- a/src/brain/assetRepository/SafeAtfTextureFactory.hx
++++ b/src/brain/assetRepository/SafeAtfTextureFactory.hx
+@@ -2,6 +2,7 @@ package brain.assetRepository;
+ 
+ import flash.display3D.textures.TextureBase;
+ import flash.events.ErrorEvent;
++import brain.utils.PerfOptions;
+ import starling.assets.AssetFactoryHelper;
+ import starling.assets.AssetReference;
+ import starling.assets.AtfTextureFactory;
+@@ -50,7 +51,7 @@ class SafeAtfTextureFactory extends AtfTextureFactory {
+ 			var restoreTexture = function() {
+ 				helper.onBeginRestore();
+ 				helper.loadDataFromUrl(url, function(param1:flash.utils.ByteArray) {
+-					var data = param1;
++					var data = AtfMipSkip.process(param1, PerfOptions.textureQuality).data;
+ 					helper.executeWhenContextReady(function() {
+ 						try {
+ 							texture.root.uploadAtfData(data);
+@@ -71,12 +72,22 @@ class SafeAtfTextureFactory extends AtfTextureFactory {
+ 			settled = false;
+ 			url = reference.url;
+ 			reference.textureOptions.onReady = onUploadReady;
++			var mipScale:Float = 1;
++			var uploadData:Dynamic = reference.data;
++			if (ASCompat.isByteArray(reference.data)) {
++				var processed = AtfMipSkip.process((reference.data : flash.utils.ByteArray), PerfOptions.textureQuality);
++				uploadData = processed.data;
++				mipScale = processed.mipScale;
++			}
+ 			try {
+-				texture = Texture.fromData(reference.data, reference.textureOptions);
++				texture = Texture.fromData(uploadData, reference.textureOptions);
+ 			} catch (e:Dynamic) {
+ 				onError(ASCompat.asError(e).message);
+ 			}
+ 			if (texture != null) {
++				if (mipScale > 1 && texture.root != null) {
++					texture.root._mipScale = mipScale;
++				}
+ 				base = texture.root.base;
+ 				base.addEventListener("error", onUploadError);
+ 				if (ASCompat.stringAsBool(url)) {
+diff --git a/src/brain/logger/Logger.hx b/src/brain/logger/Logger.hx
+index 16eca82..0f3b273 100644
+--- a/src/brain/logger/Logger.hx
++++ b/src/brain/logger/Logger.hx
+@@ -152,7 +152,7 @@ class Logger {
+ 	}
+ 
+ 	public static function debug(logString:String) {
+-		if (!mShowDebug || customLoggerString != null) {
++		if (!mShowDebug || customLoggerString != null || brain.utils.PerfOptions.quietLogs) {
+ 			return;
+ 		}
+ 		logString = "[DEBUG] " + getDateString() + logString;
+@@ -164,7 +164,7 @@ class Logger {
+ 	}
+ 
+ 	public static function debugch(channel:String, logString:String) {
+-		if (!mShowDebug || customLoggerString != null) {
++		if (!mShowDebug || customLoggerString != null || brain.utils.PerfOptions.quietLogs) {
+ 			return;
+ 		}
+ 		logString = "[DEBUG] " + getDateString() + logString;
+diff --git a/src/brain/sceneGraph/SceneGraphManager.hx b/src/brain/sceneGraph/SceneGraphManager.hx
+index d1831b8..9c6887a 100644
+--- a/src/brain/sceneGraph/SceneGraphManager.hx
++++ b/src/brain/sceneGraph/SceneGraphManager.hx
+@@ -515,6 +515,15 @@ class SceneGraphManager {
+ 		return child;
+ 	}
+ 
++	public function clearTooltips() {
++		if (mTooltipLayer == null) {
++			return;
++		}
++		while (mTooltipLayer.numChildren > 0) {
++			mTooltipLayer.removeChildAt(mTooltipLayer.numChildren - 1);
++		}
++	}
++
+ 	public function removeChild(child:DisplayObject):DisplayObject {
+ 		if (child != null && child.parent != null) {
+ 			return child.parent.removeChild(child);
+diff --git a/src/brain/starling/StarlingLayer.hx b/src/brain/starling/StarlingLayer.hx
+index 5fb372d..0140b11 100644
+--- a/src/brain/starling/StarlingLayer.hx
++++ b/src/brain/starling/StarlingLayer.hx
+@@ -7,6 +7,7 @@ import starling.display.Sprite;
+ import starling.rendering.Painter;
+ import starling.utils.MeshSubset;
+ 
++@:access(starling.display.DisplayObjectContainer)
+ class StarlingLayer extends Sprite {
+ 	public static var propsCulledLastFrame:Int = 0;
+ 
+@@ -16,6 +17,27 @@ class StarlingLayer extends Sprite {
+ 
+ 	public static var bakeRebuilds:Int = 0;
+ 
++	public static var camValid:Bool = false;
++
++	public static var camLeft:Float = 0;
++
++	public static var camTop:Float = 0;
++
++	public static var camRight:Float = 0;
++
++	public static var camBottom:Float = 0;
++
++	static var sCamFrameID:UInt = 0;
++	static var sCamParent:starling.display.DisplayObjectContainer = null;
++	static var sCamStageW:Float = -1;
++	static var sCamStageH:Float = -1;
++	static var sCamA:Float = Math.NaN;
++	static var sCamB:Float = Math.NaN;
++	static var sCamC:Float = Math.NaN;
++	static var sCamD:Float = Math.NaN;
++	static var sCamTX:Float = Math.NaN;
++	static var sCamTY:Float = Math.NaN;
++
+ 	@:allow(brain.starling) static inline final BAKE_IMAGE_SHOWN = 1;
+ 
+ 	@:allow(brain.starling) static inline final BAKE_VIEW_SHOWN = 2;
+@@ -66,6 +88,8 @@ class StarlingLayer extends Sprite {
+ 
+ 	var sortFunction:ASFunction;
+ 
++	var mUseCompareByY:Bool = false;
++
+ 	var mSortIndex:Int = 0;
+ 
+ 	var mScreenSpace:Bool = false;
+@@ -84,6 +108,8 @@ class StarlingLayer extends Sprite {
+ 
+ 	var mQuietFrames:Int = 0;
+ 
++	var mLastSortMs:Int = 0;
++
+ 	var mLayerBlend:String = "normal";
+ 
+ 	final mRuns:Vector<StarlingBakedRun> = new Vector((0 : UInt));
+@@ -108,6 +134,7 @@ class StarlingLayer extends Sprite {
+ 		if (inCustomSortFunction == null) {
+ 			ignoreDirtyFlag = false;
+ 			sortFunction = StarlingLayer.compareByY;
++			mUseCompareByY = true;
+ 		} else {
+ 			sortFunction = inCustomSortFunction;
+ 		}
+@@ -188,6 +215,11 @@ class StarlingLayer extends Sprite {
+ 		return _loc1_.height;
+ 	}
+ 
++	public static function clearHeightCache() {
++		sHeightSorts = 0;
++		sHeights.clear();
++	}
++
+ 	@:isVar public var bakeStaticImages(get, set):Bool;
+ 
+ 	public function get_bakeStaticImages():Bool {
+@@ -222,6 +254,14 @@ class StarlingLayer extends Sprite {
+ 			transformationMatrix = inMatrix;
+ 		}
+ 		if (sortEveryFrame || dirty) {
++			var nowMs = flash.Lib.getTimer();
++			if (!dirty && sortEveryFrame && brain.utils.PerfOptions.crowdBoost) {
++				var interval = actor.CrowdPolicy.heavy() ? 33 : 16;
++				if (nowMs - mLastSortMs < interval) {
++					return;
++				}
++			}
++			mLastSortMs = nowMs;
+ 			sortLayer(sortFunction);
+ 			dirty = false;
+ 		}
+@@ -236,42 +276,68 @@ class StarlingLayer extends Sprite {
+ 		var _loc8_ = 0;
+ 		var _loc16_:StarlingScenerySprite = null;
+ 		var _loc1_ = false;
+-		var _loc6_ = numChildren;
++		var children = _children;
++		var _loc6_ = children.length;
+ 		if (_loc6_ == 0) {
+ 			return;
+ 		}
+-		getTransformationMatrix(stage, sViewMatrix);
+-		sViewMatrix.invert();
++		var curFrame = starling.core.Starling.frameID;
+ 		var _loc15_:Float = stage.stageWidth;
+ 		var _loc7_:Float = stage.stageHeight;
++		var tm = transformationMatrix;
+ 		var _loc14_ = Math.POSITIVE_INFINITY;
+ 		var _loc12_ = Math.POSITIVE_INFINITY;
+ 		var _loc9_ = Math.NEGATIVE_INFINITY;
+ 		var _loc4_ = Math.NEGATIVE_INFINITY;
+-		_loc13_ = 0;
+-		while (_loc13_ < 4) {
+-			_loc3_ = (_loc13_ & 1) != 0 ? _loc15_ : 0;
+-			_loc5_ = (_loc13_ & 2) != 0 ? _loc7_ : 0;
+-			_loc10_ = sViewMatrix.a * _loc3_ + sViewMatrix.c * _loc5_ + sViewMatrix.tx;
+-			_loc11_ = sViewMatrix.b * _loc3_ + sViewMatrix.d * _loc5_ + sViewMatrix.ty;
+-			if (_loc10_ < _loc14_) {
+-				_loc14_ = _loc10_;
+-			}
+-			if (_loc10_ > _loc9_) {
+-				_loc9_ = _loc10_;
+-			}
+-			if (_loc11_ < _loc12_) {
+-				_loc12_ = _loc11_;
+-			}
+-			if (_loc11_ > _loc4_) {
+-				_loc4_ = _loc11_;
++		if (camValid && sCamFrameID == curFrame && sCamParent == parent && sCamStageW == _loc15_ && sCamStageH == _loc7_
++			&& sCamA == tm.a && sCamB == tm.b && sCamC == tm.c && sCamD == tm.d && sCamTX == tm.tx && sCamTY == tm.ty) {
++			_loc14_ = camLeft;
++			_loc12_ = camTop;
++			_loc9_ = camRight;
++			_loc4_ = camBottom;
++		} else {
++			getTransformationMatrix(stage, sViewMatrix);
++			sViewMatrix.invert();
++			_loc13_ = 0;
++			while (_loc13_ < 4) {
++				_loc3_ = (_loc13_ & 1) != 0 ? _loc15_ : 0;
++				_loc5_ = (_loc13_ & 2) != 0 ? _loc7_ : 0;
++				_loc10_ = sViewMatrix.a * _loc3_ + sViewMatrix.c * _loc5_ + sViewMatrix.tx;
++				_loc11_ = sViewMatrix.b * _loc3_ + sViewMatrix.d * _loc5_ + sViewMatrix.ty;
++				if (_loc10_ < _loc14_) {
++					_loc14_ = _loc10_;
++				}
++				if (_loc10_ > _loc9_) {
++					_loc9_ = _loc10_;
++				}
++				if (_loc11_ < _loc12_) {
++					_loc12_ = _loc11_;
++				}
++				if (_loc11_ > _loc4_) {
++					_loc4_ = _loc11_;
++				}
++				_loc13_++;
+ 			}
+-			_loc13_++;
++			camLeft = _loc14_;
++			camTop = _loc12_;
++			camRight = _loc9_;
++			camBottom = _loc4_;
++			camValid = true;
++			sCamFrameID = curFrame;
++			sCamParent = parent;
++			sCamStageW = _loc15_;
++			sCamStageH = _loc7_;
++			sCamA = tm.a;
++			sCamB = tm.b;
++			sCamC = tm.c;
++			sCamD = tm.d;
++			sCamTX = tm.tx;
++			sCamTY = tm.ty;
+ 		}
+ 		var _loc2_ = 0;
+ 		_loc8_ = 0;
+ 		while (_loc8_ < _loc6_) {
+-			_loc16_ = ASCompat.reinterpretAs(getChildAt(_loc8_), StarlingScenerySprite);
++			_loc16_ = ASCompat.reinterpretAs(children[_loc8_], StarlingScenerySprite);
+ 			if (!(_loc16_ == null || _loc16_.isMember && !_loc16_.isLead)) {
+ 				_loc1_ = !_loc16_.overlaps(_loc14_, _loc12_, _loc9_, _loc4_);
+ 				_loc16_.setCulled(_loc1_);
+@@ -711,15 +777,57 @@ class StarlingLayer extends Sprite {
+ 		var _loc6_:DisplayObject = null;
+ 		var _loc4_ = 0;
+ 		// compareByY is called directly, the others through the function value
+-		var _loc7_ = Reflect.compareMethods(compare, StarlingLayer.compareByY);
+-		if (_loc7_ && ++sHeightSorts > 2000) {
+-			sHeightSorts = 0;
+-			sHeights.clear();
++		var _loc7_ = mUseCompareByY || Reflect.compareMethods(compare, StarlingLayer.compareByY);
++		if (_loc7_) {
++			if (++sHeightSorts > 2000) {
++				sHeightSorts = 0;
++				sHeights.clear();
++			}
++			var children = _children;
++			var n = children.length;
++			var i = 1;
++			while (i < n && compareByY(children[i - 1], children[i]) <= 0) {
++				i++;
++			}
++			if (i >= n) {
++				return;
++			}
++			var budget = n * 8;
++			var moved = false;
++			while (i < n) {
++				var cur = children[i];
++				var j = i;
++				while (j > 0 && compareByY(children[j - 1], cur) > 0) {
++					if (--budget < 0) {
++						if (moved) {
++							mOrderChanged = true;
++							setRequiresRedraw();
++						}
++						sortChildren(compare);
++						return;
++					}
++					j--;
++				}
++				if (j != i) {
++					var k = i;
++					while (k > j) {
++						children[k] = children[k - 1];
++						k--;
++					}
++					children[j] = cur;
++					moved = true;
++				}
++				i++;
++			}
++			if (moved) {
++				mOrderChanged = true;
++				setRequiresRedraw();
++			}
++			return;
+ 		}
+ 		var _loc2_ = numChildren;
+ 		var _loc3_ = 1;
+-		while (_loc3_ < _loc2_
+-			&& (_loc7_ ? compareByY(getChildAt(_loc3_ - 1), getChildAt(_loc3_)) : ASCompat.toInt(compare(getChildAt(_loc3_ - 1), getChildAt(_loc3_)))) <= 0) {
++		while (_loc3_ < _loc2_ && ASCompat.toInt(compare(getChildAt(_loc3_ - 1), getChildAt(_loc3_))) <= 0) {
+ 			_loc3_++;
+ 		}
+ 		if (_loc3_ >= _loc2_) {
+@@ -730,7 +838,7 @@ class StarlingLayer extends Sprite {
+ 		while (_loc3_ < _loc2_) {
+ 			_loc6_ = getChildAt(_loc3_);
+ 			_loc4_ = _loc3_;
+-			while (_loc4_ > 0 && (_loc7_ ? compareByY(getChildAt(_loc4_ - 1), _loc6_) : ASCompat.toInt(compare(getChildAt(_loc4_ - 1), _loc6_))) > 0) {
++			while (_loc4_ > 0 && ASCompat.toInt(compare(getChildAt(_loc4_ - 1), _loc6_)) > 0) {
+ 				if (--_loc5_ < 0) {
+ 					sortChildren(compare);
+ 					return;
+diff --git a/src/brain/starling/StarlingLayerManager.hx b/src/brain/starling/StarlingLayerManager.hx
+index a42ecd8..7d84c4c 100644
+--- a/src/brain/starling/StarlingLayerManager.hx
++++ b/src/brain/starling/StarlingLayerManager.hx
+@@ -60,6 +60,8 @@ class StarlingLayerManager {
+ 
+ 	var mFadeWash:Quad;
+ 
++	var mReviveTintQuad:Quad;
++
+ 	var mOnContextReady:ASFunction;
+ 
+ 	public function new(inFacade:Facade, stage:flash.display.Stage, designWidth:Float, designHeight:Float, onContextReady:ASFunction = null) {
+@@ -132,6 +134,7 @@ class StarlingLayerManager {
+ 	}
+ 
+ 	public function cleanLayers() {
++		StarlingLayer.camValid = false;
+ 		var _loc1_:StarlingLayer;
+ 		final __ax4_iter_88 = mLayers;
+ 		if (checkNullIteratee(__ax4_iter_88))
+@@ -141,6 +144,9 @@ class StarlingLayerManager {
+ 					_loc1_.clean();
+ 				}
+ 			}
++		if (mDBFacade != null && mDBFacade.sceneGraphManager != null) {
++			mDBFacade.sceneGraphManager.clearTooltips();
++		}
+ 	}
+ 
+ 	@:isVar public var layers(get, never):Vector<StarlingLayer>;
+@@ -235,6 +241,35 @@ class StarlingLayerManager {
+ 			return;
+ 		}
+ 		var _loc2_ = world();
++		if (brain.utils.PerfOptions.fastReviveTint) {
++			var prev = _loc2_.filter;
++			if (prev != null) {
++				_loc2_.filter = null;
++				prev.dispose();
++			}
++			var rootSprite = ASCompat.reinterpretAs(mStarling.root, starling.display.Sprite);
++			if (matrix != null) {
++				if (mReviveTintQuad == null) {
++					mReviveTintQuad = new Quad(mStarling.stage.stageWidth, mStarling.stage.stageHeight, (0x141820 : UInt));
++					mReviveTintQuad.alpha = 0.44;
++					mReviveTintQuad.touchable = false;
++				} else {
++					mReviveTintQuad.width = mStarling.stage.stageWidth;
++					mReviveTintQuad.height = mStarling.stage.stageHeight;
++				}
++				if (mReviveTintQuad.parent == null && rootSprite != null) {
++					var worldIdx = rootSprite.getChildIndex(_loc2_);
++					rootSprite.addChildAt(mReviveTintQuad, worldIdx >= 0 ? worldIdx + 1 : rootSprite.numChildren);
++				}
++				mReviveTintQuad.visible = true;
++			} else if (mReviveTintQuad != null) {
++				mReviveTintQuad.visible = false;
++			}
++			return;
++		}
++		if (mReviveTintQuad != null) {
++			mReviveTintQuad.visible = false;
++		}
+ 		var _loc3_ = _loc2_.filter;
+ 		_loc2_.filter = matrix == null ? null : new starling.filters.ColorMatrixFilter(cast flash.Vector.ofArray(matrix));
+ 		if (_loc3_ != null) {
+@@ -297,8 +332,10 @@ class StarlingLayerManager {
+ 		var _loc1_ = mStarling.viewPort;
+ 		mStarling.stage3D.x = _loc1_.x;
+ 		mStarling.stage3D.y = _loc1_.y;
++		_loc2_.__renderScale = brain.utils.PerfOptions.renderScale;
+ 		_loc2_.configureBackBuffer(ASCompat.floatToInt(_loc1_.width), ASCompat.floatToInt(_loc1_.height), mStarling.antiAliasing,
+ 			SystemUtil.supportsDepthAndStencil);
++		mStarling.painter_instance.refreshBackBufferSize(brain.utils.PerfOptions.renderScale);
+ 	}
+ 
+ 	function syncFadeWash() {
+diff --git a/src/brain/starling/StarlingScenerySprite.hx b/src/brain/starling/StarlingScenerySprite.hx
+index 63e3f57..8747a6f 100644
+--- a/src/brain/starling/StarlingScenerySprite.hx
++++ b/src/brain/starling/StarlingScenerySprite.hx
+@@ -28,7 +28,7 @@ class StarlingScenerySprite extends Sprite {
+ 
+ 	var mShown:Bool = true;
+ 
+-	var mCulled:Bool = false;
++	@:allow(starling) var mCulled:Bool = false;
+ 
+ 	var mRun:StarlingBakedRun;
+ 
+diff --git a/src/brain/starling/swfConverter/BakeBudget.hx b/src/brain/starling/swfConverter/BakeBudget.hx
+index 7689a4c..3e0662c 100644
+--- a/src/brain/starling/swfConverter/BakeBudget.hx
++++ b/src/brain/starling/swfConverter/BakeBudget.hx
+@@ -22,8 +22,14 @@ class BakeBudget {
+ 
+ 	public static inline final FIGHT_ALLOW_MS = 500;
+ 
++	static inline final SMOOTH_FIGHT_INTERVAL_MS = 250;
++
++	static inline final SMOOTH_FIGHT_WINDOW_MS = 2;
++
+ 	static var sMajor:Int = -1;
+ 
++	static var sFrameBudgetStart:Int = -1;
++
+ 	static var sRectangleUsed:Float = 0;
+ 
+ 	static var sDeferredSince:Int = -1;
+@@ -50,6 +56,14 @@ class BakeBudget {
+ 		return mayAllocate || fightWaitOver();
+ 	}
+ 
++	public static inline function beginFrameBudget():Void {
++		sFrameBudgetStart = flash.Lib.getTimer();
++	}
++
++	public static inline function withinFrameBudget(limitMs:Int = 2):Bool {
++		return sFrameBudgetStart < 0 || (flash.Lib.getTimer() - sFrameBudgetStart) < limitMs;
++	}
++
+ 	public static function accountedBytes(width:Int, height:Int, rectangle:Bool):Float {
+ 		return width * height * 4 * (rectangle ? 1 : 1.5);
+ 	}
+@@ -145,11 +159,11 @@ class BakeBudget {
+ 			sDeferredSince = _loc1_;
+ 			return false;
+ 		}
+-		if (_loc1_ - sDeferredSince < 4000) {
++		if (_loc1_ - sDeferredSince < SMOOTH_FIGHT_INTERVAL_MS) {
+ 			return false;
+ 		}
+ 		sDeferredSince = -1;
+-		sAllowUntil = _loc1_ + 500;
++		sAllowUntil = _loc1_ + SMOOTH_FIGHT_WINDOW_MS;
+ 		return true;
+ 	}
+ 
+diff --git a/src/brain/starling/swfConverter/BakedPages.hx b/src/brain/starling/swfConverter/BakedPages.hx
+index 30f29e5..d4b4b71 100644
+--- a/src/brain/starling/swfConverter/BakedPages.hx
++++ b/src/brain/starling/swfConverter/BakedPages.hx
+@@ -92,7 +92,8 @@ class BakedPages {
+ 			_loc2_--;
+ 		}
+ 		sRenders = sRenders + 1;
+-		uploadAll();
++		var maxUploads = (BakeScheduler.fighting && !BakeScheduler.loading && (brain.utils.PerfOptions.gcTune || brain.utils.PerfOptions.crowdBoost)) ? 2 : 0;
++		uploadAll(maxUploads);
+ 	}
+ 
+ 	static function retire(page:BakedPage) {
+@@ -100,15 +101,35 @@ class BakedPages {
+ 		sRetired.push(page);
+ 	}
+ 
+-	public static function uploadAll() {
++	public static function uploadAll(maxUploads:Int = 0) {
++		var uploaded = 0;
++		var hitBudget = false;
+ 		var _loc1_ = 0;
+-		_loc1_ = 0;
+ 		while (_loc1_ < sAll.length) {
+ 			try {
+-				sAll[_loc1_].uploadDirty();
++				var pages = sAll[_loc1_];
++				if (maxUploads > 0 && pages.mPages__Brain_Starling_SwfConverter_BakedPages.length > 0) {
++					var remaining = maxUploads - uploaded;
++					if (remaining <= 0) {
++						if (pages.hasDirtyPages()) {
++							hitBudget = true;
++						}
++						_loc1_++;
++						continue;
++					}
++					uploaded += pages.uploadDirtyBudget(remaining);
++					if (uploaded >= maxUploads && pages.hasDirtyPages()) {
++						hitBudget = true;
++					}
++				} else {
++					pages.uploadDirty();
++				}
+ 			} catch (error:Dynamic) {}
+ 			_loc1_++;
+ 		}
++		if (hitBudget && Starling.current != null) {
++			Starling.current.setRequiresRedraw();
++		}
+ 	}
+ 
+ 	public static function restoreAll() {
+@@ -254,6 +275,19 @@ class BakedPages {
+ 		cell.mPage__Brain_Starling_SwfConverter_BakedCell = null;
+ 	}
+ 
++	public function hasDirtyPages():Bool {
++		var _loc1_:BakedPage;
++		final __ax4_iter_510 = mPages__Brain_Starling_SwfConverter_BakedPages;
++		if (checkNullIteratee(__ax4_iter_510))
++			for (_tmp_ in __ax4_iter_510) {
++				_loc1_ = _tmp_;
++				if (_loc1_.dirty) {
++					return true;
++				}
++			}
++		return false;
++	}
++
+ 	public function uploadDirty() {
+ 		var _loc1_:BakedPage;
+ 		final __ax4_iter_510 = mPages__Brain_Starling_SwfConverter_BakedPages;
+@@ -266,6 +300,23 @@ class BakedPages {
+ 			}
+ 	}
+ 
++	public function uploadDirtyBudget(maxUploads:Int):Int {
++		var uploaded = 0;
++		var _loc1_:BakedPage;
++		final __ax4_iter_510 = mPages__Brain_Starling_SwfConverter_BakedPages;
++		if (checkNullIteratee(__ax4_iter_510))
++			for (_tmp_ in __ax4_iter_510) {
++				_loc1_ = _tmp_;
++				if (_loc1_.dirty && _loc1_.upload()) {
++					uploaded++;
++					if (maxUploads > 0 && uploaded >= maxUploads) {
++						return uploaded;
++					}
++				}
++			}
++		return uploaded;
++	}
++
+ 	public function dispose() {
+ 		var _loc3_:BakedCell = null;
+ 		var _loc4_:String;
+diff --git a/src/brain/utils/PerfOptions.hx b/src/brain/utils/PerfOptions.hx
+new file mode 100644
+index 0000000..f75c5c6
+--- /dev/null
++++ b/src/brain/utils/PerfOptions.hx
+@@ -0,0 +1,188 @@
++package brain.utils;
++
++import brain.logger.Logger;
++
++class PerfOptions {
++	public static var textureQuality:String = "high";
++	public static var noFilters:Bool = false;
++	public static var lowVfx:Bool = false;
++	public static var freezeBgAnims:Bool = false;
++	public static var noPropShadows:Bool = false;
++	public static var fastReviveTint:Bool = false;
++	public static var renderThreads:Int = -1;
++
++	// Crowd Boost: half-rate looping animations and coarser tint updates for ordinary monsters while a crowd is on screen.
++	public static var crowdBoost:Bool = false;
++	// Caps the number of damage numbers alive at once and drops their glow layer in a crowd.
++	public static var floaterCap:Bool = false;
++	// Skips Logger.debug (string building + synchronous pipe writes); info, warn and error are kept.
++	public static var quietLogs:Bool = false;
++	// Mouse picking at 30 Hz instead of every frame, and identical SFX are not started twice within a few milliseconds.
++	public static var lightInput:Bool = false;
++	// Larger garbage collector headroom: fewer, rarer collections during fights.
++	public static var gcTune:Bool = false;
++	// Hides damage numbers dealt by party members in co-op.
++	public static var hideOtherDamage:Bool = false;
++	// Internal Stage3D backbuffer resolution scale (0.50 .. 1.00).
++	public static var renderScale:Float = 1.0;
++
++	static var sLogged:Bool = false;
++	static var sGcApplied:Bool = false;
++
++	#if cpp
++	static function __init__() {
++		apply(cast Sys.args(), false);
++	}
++	#end
++
++	public static function apply(arguments:Array<ASAny>, logSummary:Bool = true):Void {
++		if (arguments != null) {
++			var i = 0;
++			while (i < arguments.length) {
++				var raw = arguments[i];
++				var arg = raw != null ? Std.string(raw) : "";
++				if (arg == "--no-filters") {
++					noFilters = true;
++				} else if (arg == "--low-vfx") {
++					lowVfx = true;
++				} else if (arg == "--freeze-bg-anims") {
++					freezeBgAnims = true;
++				} else if (arg == "--no-prop-shadows") {
++					noPropShadows = true;
++				} else if (arg == "--fast-revive-tint") {
++					fastReviveTint = true;
++				} else if (arg == "--crowd-boost") {
++					crowdBoost = true;
++				} else if (arg == "--floater-cap") {
++					floaterCap = true;
++				} else if (arg == "--quiet-logs") {
++					quietLogs = true;
++				} else if (arg == "--light-input") {
++					lightInput = true;
++				} else if (arg == "--gc-tune") {
++					gcTune = true;
++				} else if (arg == "--hide-other-damage") {
++					hideOtherDamage = true;
++				} else if (StringTools.startsWith(arg, "--texture-quality=")) {
++					setTextureQuality(arg.substr("--texture-quality=".length));
++				} else if (arg == "--texture-quality" && i + 1 < arguments.length) {
++					setTextureQuality(Std.string(arguments[i + 1]));
++					i++;
++				} else if (StringTools.startsWith(arg, "--render-threads=")) {
++					parseThreads(arg.substr("--render-threads=".length));
++				} else if (arg == "--render-threads" && i + 1 < arguments.length) {
++					parseThreads(Std.string(arguments[i + 1]));
++					i++;
++				} else if (StringTools.startsWith(arg, "--render-scale=")) {
++					parseRenderScale(arg.substr("--render-scale=".length));
++				} else if (arg == "--render-scale" && i + 1 < arguments.length) {
++					parseRenderScale(Std.string(arguments[i + 1]));
++					i++;
++				}
++				i++;
++			}
++		}
++
++		applyGcTuning();
++		if (gcTune || crowdBoost) {
++			brain.starling.swfConverter.BakeScheduler.enabled = true;
++		}
++
++		if (logSummary && !sLogged && hasAnyOverride()) {
++			sLogged = true;
++			Logger.info("PerfOptions active: textureQuality="
++				+ textureQuality
++				+ ", noFilters="
++				+ noFilters
++				+ ", lowVfx="
++				+ lowVfx
++				+ ", freezeBgAnims="
++				+ freezeBgAnims
++				+ ", noPropShadows="
++				+ noPropShadows
++				+ ", fastReviveTint="
++				+ fastReviveTint
++				+ ", renderThreads="
++				+ renderThreads
++				+ ", crowdBoost="
++				+ crowdBoost
++				+ ", floaterCap="
++				+ floaterCap
++				+ ", quietLogs="
++				+ quietLogs
++				+ ", lightInput="
++				+ lightInput
++				+ ", gcTune="
++				+ gcTune
++				+ ", hideOtherDamage="
++				+ hideOtherDamage
++				+ ", renderScale="
++				+ renderScale);
++		}
++	}
++
++	static function applyGcTuning():Void {
++		#if cpp
++		if (!gcTune || sGcApplied) {
++			return;
++		}
++		sGcApplied = true;
++		// Defaults are 20 MB working memory and 10 MB free space: with the game's heap that means a collection every
++		// few frames of a heavy fight. A 256 MB working floor and 64 MB headroom make them rarer, at a cost of at most
++		// a few dozen MB of RAM.
++		cpp.vm.Gc.setMinimumWorkingMemory(256 * 1024 * 1024);
++		cpp.vm.Gc.setMinimumFreeSpace(64 * 1024 * 1024);
++		#end
++	}
++
++	static function setTextureQuality(value:String):Void {
++		if (value == null) {
++			return;
++		}
++		var normalized = StringTools.trim(value).toLowerCase();
++		if (normalized == "high" || normalized == "medium" || normalized == "low") {
++			textureQuality = normalized;
++		}
++	}
++
++	static function parseThreads(value:String):Void {
++		var parsed = Std.parseInt(StringTools.trim(value));
++		if (parsed != null && parsed >= 0) {
++			renderThreads = parsed;
++		}
++	}
++
++	static function parseRenderScale(value:String):Void {
++		if (value == null) {
++			return;
++		}
++		var parsed = Std.parseFloat(StringTools.trim(value));
++		if (Math.isNaN(parsed) || !Math.isFinite(parsed)) {
++			return;
++		}
++		if (parsed >= 0.99) {
++			renderScale = 1.0;
++		} else if (parsed < 0.5) {
++			renderScale = 0.5;
++		} else {
++			renderScale = parsed;
++		}
++	}
++
++	static function hasAnyOverride():Bool {
++		return textureQuality != "high"
++			|| noFilters
++			|| lowVfx
++			|| freezeBgAnims
++			|| noPropShadows
++			|| fastReviveTint
++			|| renderThreads >= 0
++			|| crowdBoost
++			|| floaterCap
++			|| quietLogs
++			|| lightInput
++			|| gcTune
++			|| hideOtherDamage
++			|| renderScale < 0.999;
++	}
++}
+diff --git a/src/distributedObjects/DistributedDungeonFloor.hx b/src/distributedObjects/DistributedDungeonFloor.hx
+index d7d89f6..1d49720 100644
+--- a/src/distributedObjects/DistributedDungeonFloor.hx
++++ b/src/distributedObjects/DistributedDungeonFloor.hx
+@@ -251,6 +251,7 @@ class DistributedDungeonFloor extends Floor implements IDistributedDungeonFloor
+ 	public function postGenerate() {
+ 		mPostGenerate = true;
+ 		BakeScheduler.floorLoadStarted();
++		starling.rendering.RenderWorkers.setCombatSpin(true);
+ 		mDungeonFloorFactory = new DungeonFloorFactory(this, initGridCallback, mDBFacade, mTileLibraryPath);
+ 		MemoryTracker.track(mDungeonFloorFactory, "DungeonFloorFactory - created in DistributedDungeonFloor.postGenerate()");
+ 		buildTiles(mTileNetworkComponents, true);
+@@ -819,6 +820,7 @@ class DistributedDungeonFloor extends Floor implements IDistributedDungeonFloor
+ 		}
+ 		mEventComponent.dispatchEvent(new Event("DUNGEON_FLOOR_DESTROY"));
+ 		BakeScheduler.floorPurged();
++		starling.rendering.RenderWorkers.setCombatSpin(false);
+ 		stopEntryReleaseEvents();
+ 		LoadingPrewarm.cancelLoading();
+ 		mPrewarm = null;
+@@ -913,7 +915,22 @@ class DistributedDungeonFloor extends Floor implements IDistributedDungeonFloor
+ 		mTileGrid = null;
+ 		mEffectManager.destroy();
+ 		mEffectManager = null;
++		brain.starling.StarlingLayer.clearHeightCache();
+ 		super.destroy();
++		#if cpp
++		if (brain.utils.PerfOptions.gcTune) {
++			var memBytes:Float = cpp.vm.Gc.memInfo(cpp.vm.Gc.MEM_INFO_USAGE);
++			if (memBytes > 800.0 * 1024 * 1024) {
++				brain.assetRepository.AssetRepository.purgeDungeonAssets();
++				cpp.vm.Gc.run(true);
++				cpp.vm.Gc.compact();
++			} else if (memBytes > 500.0 * 1024 * 1024) {
++				cpp.vm.Gc.run(true);
++			} else {
++				cpp.vm.Gc.run(false);
++			}
++		}
++		#end
+ 	}
+ 
+ 	public function isAlive():Bool {
+diff --git a/src/doobers/StarlingDooberRenderer.hx b/src/doobers/StarlingDooberRenderer.hx
+index 6d4d905..c75ff0f 100644
+--- a/src/doobers/StarlingDooberRenderer.hx
++++ b/src/doobers/StarlingDooberRenderer.hx
+@@ -1,6 +1,7 @@
+ package doobers;
+ 
+ import brain.logger.Logger;
++import brain.starling.StarlingLayer;
+ import brain.utils.MemoryTracker;
+ import facade.DBFacade;
+ import starling.display.Sprite;
+@@ -19,8 +20,12 @@ class StarlingDooberRenderer {
+ 
+ 	var mLabel:String;
+ 
++	static inline final CULL_MARGIN:Float = 240.0;
++
+ 	var mVisible:Bool = true;
+ 
++	var mCulled:Bool = false;
++
+ 	public function new(dbFacade:DBFacade, holderName:String, layerIndex:Int, animation:Animation, label:String) {
+ 		mDBFacade = dbFacade;
+ 		mLayerIndex = layerIndex;
+@@ -51,6 +56,9 @@ class StarlingDooberRenderer {
+ 			mAnimation.play();
+ 		}
+ 		joinJuggler();
++		if (mAnimation != null) {
++			mAnimation.composing = mVisible && !mCulled;
++		}
+ 	}
+ 
+ 	public function rewindAndStop() {
+@@ -75,6 +83,9 @@ class StarlingDooberRenderer {
+ 		}
+ 		mVisible = value;
+ 		mContainer.visible = value;
++		if (mAnimation != null) {
++			mAnimation.composing = mVisible && !mCulled;
++		}
+ 		if (value) {
+ 			joinJuggler();
+ 		} else {
+@@ -128,6 +139,23 @@ class StarlingDooberRenderer {
+ 		mContent.y = y - sortY;
+ 		mContent.scaleX = scaleX;
+ 		mContent.scaleY = scaleY;
++		if (StarlingLayer.camValid && mLayerIndex != 34 && mLayerIndex != 49 && mLayerIndex != 50) {
++			var offscreen = (sortX < StarlingLayer.camLeft - CULL_MARGIN
++				|| sortX > StarlingLayer.camRight + CULL_MARGIN
++				|| sortY < StarlingLayer.camTop - CULL_MARGIN
++				|| sortY > StarlingLayer.camBottom + CULL_MARGIN);
++			if (offscreen != mCulled) {
++				mCulled = offscreen;
++				if (mAnimation != null) {
++					mAnimation.composing = mVisible && !mCulled;
++				}
++			}
++		} else if (mCulled) {
++			mCulled = false;
++			if (mAnimation != null) {
++				mAnimation.composing = mVisible;
++			}
++		}
+ 		mDBFacade.starlingLayerManager.markLayerDirty(mLayerIndex);
+ 	}
+ 
+diff --git a/src/dungeon/Prop.hx b/src/dungeon/Prop.hx
+index db03ae5..df33c14 100644
+--- a/src/dungeon/Prop.hx
++++ b/src/dungeon/Prop.hx
+@@ -92,6 +92,10 @@ class Prop extends FloorObject {
+ 		if (!checkValidCallback() || mDistributedDungeonFloor == null) {
+ 			return;
+ 		}
++		if (brain.utils.PerfOptions.noPropShadows && isShadowProp()) {
++			this.createNavCollisions(this.constant);
++			return;
++		}
+ 		var _loc2_ = mDistributedDungeonFloor.dungeonFloorFactory.tileFactory.starlingViewFactory;
+ 		var _loc4_ = this.view.root.rotation * 3.141592653589793 / 180;
+ 		var _loc3_ = this.layer == 5 ? "normal" : null;
+@@ -108,6 +112,10 @@ class Prop extends FloorObject {
+ 		if (!checkValidCallback() || mDistributedDungeonFloor == null) {
+ 			return;
+ 		}
++		if (brain.utils.PerfOptions.noPropShadows && isShadowProp()) {
++			this.createNavCollisions(this.constant);
++			return;
++		}
+ 		var _loc2_ = mDistributedDungeonFloor.dungeonFloorFactory.tileFactory.starlingViewFactory;
+ 		var _loc4_ = this.view.root.rotation * 3.141592653589793 / 180;
+ 		var _loc3_ = this.layer == 5 ? "normal" : null;
+@@ -127,6 +135,16 @@ class Prop extends FloorObject {
+ 		this.createNavCollisions(this.constant);
+ 	}
+ 
++	function isShadowProp():Bool {
++		if (mConstant != null && mConstant.toUpperCase().indexOf("SHADOW") >= 0) {
++			return true;
++		}
++		if (mAssetClassName != null && mAssetClassName.toUpperCase().indexOf("SHADOW") >= 0) {
++			return true;
++		}
++		return false;
++	}
++
+ 	function checkValidCallback():Bool {
+ 		if (mDisposed || mPropView == null) {
+ 			return false;
+diff --git a/src/effects/EffectManager.hx b/src/effects/EffectManager.hx
+index a6bb140..bf3125f 100644
+--- a/src/effects/EffectManager.hx
++++ b/src/effects/EffectManager.hx
+@@ -18,6 +18,14 @@ import flash.geom.Vector3D;
+ class EffectManager {
+ 	static inline final OUT_OF_MANA_DISPLAY_TIME:Float = 2;
+ 
++	static inline final LOW_VFX_COOLDOWN_MS:Int = 140;
++
++	static inline final LOW_VFX_MAX_ACTIVE:Int = 20;
++
++	var mLowVfxLastMs:haxe.ds.StringMap<Int> = new haxe.ds.StringMap();
++
++	var mOutstandingCount:Int = 0;
++
+ 	var mDBFacade:DBFacade;
+ 
+ 	var mManagedEffects:Map;
+@@ -43,13 +51,16 @@ class EffectManager {
+ 		mLogicalWorkComponent = new LogicalWorkComponent(mDBFacade, "EffectManager");
+ 	}
+ 
+-	static function createPooledEffectRelease(effect:EffectGameObject, pool:EffectPool, outstanding:ASDictionary<ASAny, ASAny>):ASFunction {
++	function bindPooledEffectRelease(effect:EffectGameObject, pool:EffectPool, outstanding:ASDictionary<ASAny, ASAny>):ASFunction {
+ 		var release:ASFunction = null;
+ 		release = function() {
+ 			if (outstanding[effect] != release) {
+ 				return;
+ 			}
+ 			outstanding.remove(effect);
++			if (mOutstandingCount > 0) {
++				mOutstandingCount--;
++			}
+ 			if (!cast(effect.view, EffectView).isArtLoaded) {
+ 				effect.destroy();
+ 			} else {
+@@ -67,6 +78,14 @@ class EffectManager {
+ 		if (parentObject == null || !parentObject.hasPosition) {
+ 			return;
+ 		}
++		if (brain.utils.PerfOptions.lowVfx && !actor.CrowdPolicy.isProtected(className) && !actor.CrowdPolicy.isProtected(atlasPath) && className != null) {
++			var nowMs = flash.Lib.getTimer();
++			var lastMs = mLowVfxLastMs.get("lerp:" + className);
++			if (lastMs != null && (nowMs - lastMs) < LOW_VFX_COOLDOWN_MS) {
++				return;
++			}
++			mLowVfxLastMs.set("lerp:" + className, nowMs);
++		}
+ 		var _loc18_ = new LerpEffectGameObject(mDBFacade, atlasPath, className, playRate, (0 : UInt), lerpToActor, lerpSpeed, lerpGlowColor);
+ 		MemoryTracker.track(_loc18_, "LerpEffectGameObject \'" + atlasPath + ":" + className + "\' - created in EffectManager.playLerpedEffect()", "pool");
+ 		_loc18_.view.root.scaleX = _loc18_.view.root.scaleY = _loc18_.view.root.scaleZ = scale;
+@@ -79,6 +98,20 @@ class EffectManager {
+ 	public function playEffect(atlasPath:String, className:String, position:Vector3D, parentObject:FloorObject = null, behindAvatar:Bool = false,
+ 			scale:Float = 1, rotation:Float = 0, rotationX:Float = 0, rotationY:Float = 0, rotationZ:Float = 0, loop:Bool = false,
+ 			layerName:String = "sorted", isManaged:Bool = false, playRate:Float = 1, iconInsert:EffectIconInsert = null, fallbackCategory:String = null):UInt {
++		if (brain.utils.PerfOptions.lowVfx && !isManaged && !loop && !actor.CrowdPolicy.isProtected(className) && !actor.CrowdPolicy.isProtected(atlasPath)) {
++			var maxActive = actor.CrowdPolicy.heavy() ? 12 : LOW_VFX_MAX_ACTIVE;
++			if (mOutstandingCount >= maxActive) {
++				return (0 : UInt);
++			}
++			if (className != null) {
++				var now = flash.Lib.getTimer();
++				var last = mLowVfxLastMs.get(className);
++				if (last != null && (now - last) < LOW_VFX_COOLDOWN_MS) {
++					return (0 : UInt);
++				}
++				mLowVfxLastMs.set(className, now);
++			}
++		}
+ 		var _loc17_:EffectGameObject = null;
+ 		var _loc19_:ASFunction = null;
+ 		if (isManaged) {
+@@ -86,7 +119,8 @@ class EffectManager {
+ 			MemoryTracker.track(_loc17_, "EffectGameObject \'" + atlasPath + ":" + className + "\' - created in EffectManager.playEffect()", "pool");
+ 		} else {
+ 			_loc17_ = ASCompat.reinterpretAs(mDBFacade.effectPool.checkout(mDBFacade, atlasPath, className, iconInsert, playRate), EffectGameObject);
+-			_loc19_ = createPooledEffectRelease(_loc17_, mDBFacade.effectPool, mOutstandingEffects);
++			mOutstandingCount++;
++			_loc19_ = bindPooledEffectRelease(_loc17_, mDBFacade.effectPool, mOutstandingEffects);
+ 		}
+ 		_loc17_.view.root.scaleX = _loc17_.view.root.scaleY = _loc17_.view.root.scaleZ = scale;
+ 		_loc17_.rotation = rotation;
+diff --git a/src/effects/StarlingEffectRenderer.hx b/src/effects/StarlingEffectRenderer.hx
+index 10a7c9d..8292d16 100644
+--- a/src/effects/StarlingEffectRenderer.hx
++++ b/src/effects/StarlingEffectRenderer.hx
+@@ -1,6 +1,7 @@
+ package effects;
+ 
+ import brain.logger.Logger;
++import brain.starling.StarlingLayer;
+ import brain.utils.MemoryTracker;
+ import facade.DBFacade;
+ import starling.StatusTintFilter;
+@@ -43,6 +44,8 @@ class StarlingEffectRenderer {
+ 
+ 	var mVisible:Bool = true;
+ 
++	var mCulled:Bool = false;
++
+ 	var mBaseFrameRate:Float = Math.NaN;
+ 
+ 	var mPlayRate:Float = 1;
+@@ -167,8 +170,8 @@ class StarlingEffectRenderer {
+ 		mFinishedCallback = finishedCallback;
+ 		mWantsToPlay = true;
+ 		mOneShot = !_loc4_ && finishedCallback != null;
+-		mAnimation.composing = mVisible || !mOneShot || mMarkerHolder != null || mPendingMarkerContent != null;
+-		if (!mVisible && !mOneShot) {
++		mAnimation.composing = (mVisible && !mCulled) || !mOneShot || mMarkerHolder != null || mPendingMarkerContent != null;
++		if ((!mVisible || mCulled) && !mOneShot) {
+ 			leaveJuggler();
+ 		}
+ 		mAnimation.removeEventListener("complete", onAnimationComplete);
+@@ -215,6 +218,7 @@ class StarlingEffectRenderer {
+ 	public function stop() {
+ 		mWantsToPlay = false;
+ 		mOneShot = false;
++		mCulled = false;
+ 		if (mAnimation != null) {
+ 			mAnimation.removeEventListener("complete", onAnimationComplete);
+ 			mAnimation.stop();
+@@ -257,8 +261,14 @@ class StarlingEffectRenderer {
+ 			return value;
+ 		}
+ 		mVisible = value;
+-		mContainer.visible = value;
+-		if (value) {
++		syncCulledVisibility();
++		return value;
++	}
++
++	function syncCulledVisibility() {
++		var activeVisible = mVisible && !mCulled;
++		mContainer.visible = activeVisible;
++		if (activeVisible) {
+ 			if (mAnimation != null) {
+ 				mAnimation.composing = true;
+ 			}
+@@ -268,7 +278,6 @@ class StarlingEffectRenderer {
+ 		} else if (mAnimation != null && mMarkerHolder == null && mPendingMarkerContent == null) {
+ 			mAnimation.composing = false;
+ 		}
+-		return value;
+ 	}
+ 
+ 	@:isVar public var layerIndex(get, never):Int;
+@@ -340,6 +349,17 @@ class StarlingEffectRenderer {
+ 			mLastAlpha = alpha;
+ 		}
+ 		syncMarker();
++		if (StarlingLayer.camValid && mLayerIndex != 34 && mLayerIndex != 49 && mLayerIndex != 50 && mMarkerHolder == null && mPendingMarkerContent == null) {
++			var nextCulled = sortX < StarlingLayer.camLeft - 360 || sortX > StarlingLayer.camRight + 360
++				|| sortY < StarlingLayer.camTop - 360 || sortY > StarlingLayer.camBottom + 360;
++			if (nextCulled != mCulled) {
++				mCulled = nextCulled;
++				syncCulledVisibility();
++			}
++		} else if (mCulled) {
++			mCulled = false;
++			syncCulledVisibility();
++		}
+ 		mDBFacade.starlingLayerManager.markLayerDirty(mLayerIndex);
+ 	}
+ 
+@@ -485,7 +505,7 @@ class StarlingEffectRenderer {
+ 		if (mContainer == null || mDBFacade == null) {
+ 			return;
+ 		}
+-		if (!mVisible && !mOneShot) {
++		if ((!mVisible || mCulled) && !mOneShot) {
+ 			return;
+ 		}
+ 		if (mAnimation != null && mWantsToPlay && !mDBFacade.starlingLayerManager.juggler.contains(mAnimation)) {
+diff --git a/src/facade/LoadingPrewarm.hx b/src/facade/LoadingPrewarm.hx
+index 7ede035..6cebd37 100644
+--- a/src/facade/LoadingPrewarm.hx
++++ b/src/facade/LoadingPrewarm.hx
+@@ -103,6 +103,12 @@ class LoadingPrewarm {
+ 
+ 	var mAttacksAdded:ASObject = {};
+ 
++	var mNpcPrebakes:Array<{atlasPath:String, className:String}> = [];
++
++	var mNpcPrebakeNext:Int = 0;
++
++	var mNpcPrebakeSeen:ASObject = {};
++
+ 	var mLookKey:String;
+ 
+ 	public function new(dbFacade:DBFacade, background:Bool) {
+@@ -285,7 +291,18 @@ class LoadingPrewarm {
+ 			mFirstSlice = (_loc4_ : UInt);
+ 		}
+ 		var _loc7_ = 0;
+-		while (mNext < mJobs.length && !pastDeadline) {
++		while (mNpcPrebakeNext < mNpcPrebakes.length && !pastDeadline) {
++			var npcEntry = mNpcPrebakes[mNpcPrebakeNext++];
++			try {
++				prebakeNpcStep(npcEntry.atlasPath, npcEntry.className);
++			} catch (error:Dynamic) {
++				Logger.error("LoadingPrewarm: NPC prebake " + npcEntry.className + " failed: " + ASCompat.asError(error).message);
++			}
++			if (flash.Lib.getTimer() - _loc4_ >= _loc6_) {
++				break;
++			}
++		}
++		while (mNext < mJobs.length && !pastDeadline && (flash.Lib.getTimer() - _loc4_ < _loc6_)) {
+ 			_loc8_ = mJobs[mNext];
+ 			try {
+ 				_loc2_ = _loc8_.step(mDBFacade, mBackground);
+@@ -309,7 +326,7 @@ class LoadingPrewarm {
+ 			}
+ 		}
+ 		sFrameUsedMs += flash.Lib.getTimer() - _loc4_;
+-		if (mNext >= mJobs.length || pastDeadline) {
++		if ((mNpcPrebakeNext >= mNpcPrebakes.length && mNext >= mJobs.length) || pastDeadline) {
+ 			finish();
+ 		}
+ 	}
+@@ -335,6 +352,9 @@ class LoadingPrewarm {
+ 		}
+ 		var _loc2_ = mOnRelease;
+ 		mOnRelease = null;
++		mNpcPrebakes = [];
++		mNpcPrebakeNext = 0;
++		mNpcPrebakeSeen = {};
+ 		mJobs = new Vector<PrewarmJob>();
+ 		mJobsByKey = {};
+ 		mAttacksAdded = {};
+@@ -399,7 +419,9 @@ class LoadingPrewarm {
+ 		if (checkNullIteratee(cacheNpc))
+ 			for (_tmp_ in cacheNpc) {
+ 				_loc16_ = _tmp_;
+-				addNpc(ASCompat.coerce(_loc10_.npcById.itemFor(_loc16_), gameMasterDictionary.GMNpc), false);
++				var npc = ASCompat.coerce(_loc10_.npcById.itemFor(_loc16_), gameMasterDictionary.GMNpc);
++				addNpc(npc, false);
++				queueNpcPrebake(npc);
+ 			}
+ 		if (checkNullIteratee(cacheNpc))
+ 			for (_tmp_ in cacheNpc) {
+@@ -506,6 +528,9 @@ class LoadingPrewarm {
+ 		if (npc == null) {
+ 			return;
+ 		}
++		if (!heroSide && ASCompat.stringAsBool(npc.SpawnEffectClassName) && ASCompat.stringAsBool(npc.SpawnEffectAtlasPath)) {
++			addEffect(DBFacade.buildFullDownloadPath(npc.SpawnEffectAtlasPath), npc.SpawnEffectClassName, 2);
++		}
+ 		var _loc3_:String;
+ 		final __ax4_iter_57:Array<ASAny> = [npc.Weapon1, npc.Weapon2, npc.Weapon3, npc.Weapon4, npc.Weapon5];
+ 		if (checkNullIteratee(__ax4_iter_57))
+@@ -618,6 +643,42 @@ class LoadingPrewarm {
+ 			}
+ 	}
+ 
++	function queueNpcPrebake(npc:GMNpc) {
++		if (npc == null || !ASCompat.stringAsBool(npc.AtlasPath) || !ASCompat.stringAsBool(npc.AssetClassName)
++			|| npc.CharType == gameMasterDictionary.GMActor.CHAR_TYPE_PROP) {
++			return;
++		}
++		var fullPath = DBFacade.buildFullDownloadPath(npc.AtlasPath);
++		var key = fullPath + "|" + npc.AssetClassName;
++		if (ASCompat.toBool(mNpcPrebakeSeen[key])) {
++			return;
++		}
++		mNpcPrebakeSeen[key] = true;
++		mNpcPrebakes.push({atlasPath: fullPath, className: npc.AssetClassName});
++	}
++
++	function prebakeNpcStep(atlasPath:String, className:String) {
++		var assetMgr = mDBFacade != null ? mDBFacade.assetLoadingComponent : null;
++		if (assetMgr == null || !assetMgr.isStarlingReady) {
++			return;
++		}
++		var atlasKey = StarlingAssetMapper.getActorAtlasKeyFromPath(atlasPath);
++		if (atlasKey != null && !assetMgr.isStarlingKeyResident(atlasKey)) {
++			return;
++		}
++		var libKey = StarlingAssetMapper.isPropLibraryPath(atlasPath) ? StarlingAssetMapper.getBiomeKeyFromPath(atlasPath) : null;
++		var anim = atlasKey != null ? assetMgr.createAnimationFromAtlas(atlasKey, className) : null;
++		if (anim == null) {
++			anim = assetMgr.createAnimationFromAssetManager(className, libKey);
++		}
++		if (anim != null) {
++			anim.currentFrame = 0;
++			anim.advanceMovieClips();
++			anim.releaseToAtlasPool();
++			anim.dispose();
++		}
++	}
++
+ 	function addEffect(atlasPath:String, className:String, count:Int) {
+ 		var _loc5_ = atlasPath + "|" + className;
+ 		var _loc4_ = ASCompat.coerce(mJobsByKey[_loc5_], PrewarmJob);
+diff --git a/src/projectile/StarlingProjectileRenderer.hx b/src/projectile/StarlingProjectileRenderer.hx
+index 72174a7..c2af031 100644
+--- a/src/projectile/StarlingProjectileRenderer.hx
++++ b/src/projectile/StarlingProjectileRenderer.hx
+@@ -1,6 +1,7 @@
+ package projectile;
+ 
+ import brain.logger.Logger;
++import brain.starling.StarlingLayer;
+ import brain.utils.MemoryTracker;
+ import facade.DBFacade;
+ import starling.display.Sprite;
+@@ -22,8 +23,12 @@ class StarlingProjectileRenderer {
+ 
+ 	var mEffectLabel:String;
+ 
++	static inline final CULL_MARGIN:Float = 320.0;
++
+ 	var mVisible:Bool = true;
+ 
++	var mCulled:Bool = false;
++
+ 	var mBodyColorMatrix:Vector<Float>;
+ 
+ 	var mBodyGlowFilter:GlowFilter;
+@@ -57,6 +62,16 @@ class StarlingProjectileRenderer {
+ 		setLayer(layerIndex);
+ 	}
+ 
++	function syncComposing() {
++		var comp = mVisible && !mCulled;
++		if (mBodyAnimation != null) {
++			mBodyAnimation.composing = comp;
++		}
++		if (mEffectAnimation != null) {
++			mEffectAnimation.composing = comp;
++		}
++	}
++
+ 	public function attachEffect(effectAnimation:Animation, effectLabel:String):Bool {
+ 		if (mContainer == null || mEffectAnimation != null) {
+ 			return false;
+@@ -65,6 +80,7 @@ class StarlingProjectileRenderer {
+ 		mEffectLabel = effectLabel;
+ 		mEffectAnimation.touchable = false;
+ 		mEffectAnimation.stop();
++		mEffectAnimation.composing = mVisible && !mCulled;
+ 		mEffectAnimation.setColorMatrix(mEffectColorMatrix);
+ 		mContainer.addChildAt(mEffectAnimation, 0);
+ 		return true;
+@@ -75,6 +91,7 @@ class StarlingProjectileRenderer {
+ 		if (mEffectAnimation != null && mEffectAnimation.visible) {
+ 			playAnimation(mEffectAnimation, mEffectLabel);
+ 		}
++		syncComposing();
+ 		joinJuggler();
+ 	}
+ 
+@@ -96,12 +113,14 @@ class StarlingProjectileRenderer {
+ 		}
+ 		if (visible) {
+ 			playAnimation(mEffectAnimation, mEffectLabel);
++			syncComposing();
+ 			joinJuggler();
+ 		}
+ 	}
+ 
+ 	public function playEffect() {
+ 		playAnimation(mEffectAnimation, mEffectLabel);
++		syncComposing();
+ 		joinJuggler();
+ 	}
+ 
+@@ -117,6 +136,7 @@ class StarlingProjectileRenderer {
+ 		}
+ 		mVisible = value;
+ 		mContainer.visible = value;
++		syncComposing();
+ 		if (value) {
+ 			joinJuggler();
+ 		} else {
+@@ -160,6 +180,19 @@ class StarlingProjectileRenderer {
+ 			mBodyAnimation.scaleX = scaleX;
+ 			mBodyAnimation.scaleY = scaleY;
+ 		}
++		if (StarlingLayer.camValid && mLayerIndex != 34 && mLayerIndex != 49 && mLayerIndex != 50) {
++			var offscreen = (x < StarlingLayer.camLeft - CULL_MARGIN
++				|| x > StarlingLayer.camRight + CULL_MARGIN
++				|| y < StarlingLayer.camTop - CULL_MARGIN
++				|| y > StarlingLayer.camBottom + CULL_MARGIN);
++			if (offscreen != mCulled) {
++				mCulled = offscreen;
++				syncComposing();
++			}
++		} else if (mCulled) {
++			mCulled = false;
++			syncComposing();
++		}
+ 		mDBFacade.starlingLayerManager.markLayerDirty(mLayerIndex);
+ 	}
+ 
+diff --git a/src/sound/DBSoundComponent.hx b/src/sound/DBSoundComponent.hx
+index 63aa635..db6779a 100644
+--- a/src/sound/DBSoundComponent.hx
++++ b/src/sound/DBSoundComponent.hx
+@@ -8,6 +8,8 @@ import flash.geom.Vector3D;
+ import flash.media.Sound;
+ 
+ class DBSoundComponent extends SoundComponent {
++	static final sSfxLastMs:haxe.ds.ObjectMap<SoundAsset, Int> = new haxe.ds.ObjectMap();
++
+ 	var MIN_DISTANCE_FOR_SOUND:Float = 690;
+ 
+ 	var mDBFacade:DBFacade;
+@@ -35,6 +37,16 @@ class DBSoundComponent extends SoundComponent {
+ 		if (soundPosition != null && Vector3D.distance(soundPosition, _loc7_) > MIN_DISTANCE_FOR_SOUND) {
+ 			return;
+ 		}
++		if (brain.utils.PerfOptions.lightInput && loopCount == 0 && sfxSoundAsset != null) {
++			// The same sound started again within 45 ms is heard as one louder sound: an area hit on forty monsters
++			// started forty of them in one frame.
++			var nowMs = flash.Lib.getTimer();
++			var lastMs = sSfxLastMs.get(sfxSoundAsset);
++			if (lastMs != null && nowMs - lastMs < 45) {
++				return;
++			}
++			sSfxLastMs.set(sfxSoundAsset, nowMs);
++		}
+ 		this.playOneShot(sfxSoundAsset, "sfx", loopCount, volume, panning, startPosition);
+ 	}
+ 
+diff --git a/src/starling/StarlingView.hx b/src/starling/StarlingView.hx
+index 722aebe..1503991 100644
+--- a/src/starling/StarlingView.hx
++++ b/src/starling/StarlingView.hx
+@@ -49,8 +49,12 @@ class StarlingView extends StarlingScenerySprite {
+ 			mAnimation.dispose();
+ 		}
+ 		mAnimation = inAnimation;
+-		mAnimation.play();
+-		mFacade.starlingLayerManager.juggler.add(mAnimation);
++		if (brain.utils.PerfOptions.freezeBgAnims) {
++			mAnimation.stop();
++		} else {
++			mAnimation.play();
++			mFacade.starlingLayerManager.juggler.add(mAnimation);
++		}
+ 		addChild(mAnimation);
+ 		return inAnimation;
+ 	}
+@@ -68,6 +72,21 @@ class StarlingView extends StarlingScenerySprite {
+ 			mImage.visible = true;
+ 		} else if (mAnimation != null) {
+ 			mAnimation.visible = true;
++			if (!mCulled && !brain.utils.PerfOptions.freezeBgAnims && !mFacade.starlingLayerManager.juggler.contains(mAnimation)) {
++				mFacade.starlingLayerManager.juggler.add(mAnimation);
++			}
++		}
++	}
++
++	@:allow(brain.starling) override function setCulled(value:Bool) {
++		var wasCulled = mCulled;
++		super.setCulled(value);
++		if (wasCulled == value || mAnimation == null || mFacade == null || mFacade.starlingLayerManager == null) {
++			return;
++		}
++		if (value) {
++			mFacade.starlingLayerManager.juggler.remove(mAnimation);
++		} else if (mAnimation.visible && !brain.utils.PerfOptions.freezeBgAnims && !mFacade.starlingLayerManager.juggler.contains(mAnimation)) {
+ 			mFacade.starlingLayerManager.juggler.add(mAnimation);
+ 		}
+ 	}
+diff --git a/src/starling/extensions/animate/Animation.hx b/src/starling/extensions/animate/Animation.hx
+index 2ae703d..9d94fc3 100644
+--- a/src/starling/extensions/animate/Animation.hx
++++ b/src/starling/extensions/animate/Animation.hx
+@@ -51,6 +51,13 @@ class Animation extends DisplayObjectContainer implements IAnimatable {
+ 
+ 	var _rootWrapFrame:Int = 0;
+ 
++	/** Set by StarlingActorRenderer for the looping animation of an ordinary monster: in a crowd it moves every other frame. */
++	public var crowdThrottle:Bool = false;
++
++	public var crowdPhase:Int = 0;
++
++	var _throttleAcc:Float = 0;
++
+ 	public function new(symbolName:String, atlas:AnimationAtlas) {
+ 		super();
+ 		_atlas = atlas;
+@@ -288,6 +295,20 @@ class Animation extends DisplayObjectContainer implements IAnimatable {
+ 	}
+ 
+ 	public function advanceTime(time:Float) {
++		var _crowdStep = crowdThrottle ? actor.CrowdPolicy.animStepFrames() : 1;
++		if (_crowdStep > 1) {
++			// Stagger ordinary monsters across even/odd (or 3-way) frames so work is spread smoothly
++			// instead of bunching up every 2nd/3rd frame. Time is accumulated and not lost.
++			_throttleAcc += time;
++			if (((starling.core.Starling.frameID + crowdPhase) % _crowdStep) != 0) {
++				return;
++			}
++			time = _throttleAcc;
++			_throttleAcc = 0;
++		} else if (_throttleAcc > 0) {
++			time += _throttleAcc;
++			_throttleAcc = 0;
++		}
+ 		var _loc2_ = _behavior.frameRate;
+ 		var _loc3_ = ASCompat.floatToInt((_cumulatedTime + time) * _loc2_) - ASCompat.floatToInt(_cumulatedTime * _loc2_);
+ 		if (_loc3_ > 0) {
+@@ -345,6 +366,12 @@ class Animation extends DisplayObjectContainer implements IAnimatable {
+ 		_symbol.nextFrame_MovieClips();
+ 	}
+ 
++	public function releaseToAtlasPool() {
++		if (_symbol != null) {
++			_symbol.releaseLayers();
++		}
++	}
++
+ 	@:isVar public var symbolName(get, never):String;
+ 
+ 	public function get_symbolName():String {
+diff --git a/src/starling/extensions/animate/Symbol.hx b/src/starling/extensions/animate/Symbol.hx
+index fe471e5..42a1ce5 100644
+--- a/src/starling/extensions/animate/Symbol.hx
++++ b/src/starling/extensions/animate/Symbol.hx
+@@ -56,6 +56,12 @@ class Symbol extends DisplayObjectContainer {
+ 
+ 	var _frameCursors:Vector<Int>;
+ 
++	var _layerFramesCache:Array<Array<ASAny>>;
++
++	var _layerFrameStarts:Array<Array<Int>>;
++
++	var _layerFrameEnds:Array<Array<Int>>;
++
+ 	var _frameLabels:Array<ASAny>;
+ 
+ 	var _labels:LabelTable;
+@@ -114,6 +120,21 @@ class Symbol extends DisplayObjectContainer {
+ 
+ 	var _composedKeyframes:Array<Dynamic>;
+ 
++	var _layerSprites:Vector<Sprite>;
++
++	var _lastFrameStart:Int = 0;
++
++	var _hasAppliedMatrix:Bool = false;
++
++	var _mA:Float = 0;
++	var _mB:Float = 0;
++	var _mC:Float = 0;
++	var _mD:Float = 0;
++	var _mTx:Float = 0;
++	var _mTy:Float = 0;
++
++	var _ownColorScratch:Vector<Float>;
++
+ 	var _holdsMovieClips:Int = -1;
+ 
+ 	var _deepestFrameCount:Int = -1;
+@@ -124,6 +145,7 @@ class Symbol extends DisplayObjectContainer {
+ 		_atlas = atlas;
+ 		_composedFrame = -1;
+ 		_numLayers = ASCompat.toInt(data.timeline.layers.length);
++		buildFrameCache();
+ 		_frameCursors = createFrameCursors();
+ 		_numFrames = getNumFrames();
+ 		_labels = atlas.getLabelTable(data);
+@@ -354,6 +376,7 @@ class Symbol extends DisplayObjectContainer {
+ 		_lastColorData = null;
+ 		_lastFilterData = null;
+ 		_lastMatrixData = null;
++		_hasAppliedMatrix = false;
+ 		_ownColorMatrix = null;
+ 		_ownColorAlpha = 1;
+ 		_parentColorMatrix = null;
+@@ -554,10 +577,11 @@ class Symbol extends DisplayObjectContainer {
+ 		var _loc3_ = 0;
+ 		var _loc7_ = getLayer(layerIndex);
+ 		var _loc2_:ASObject = getFrameData(layerIndex, _currentFrame);
++		var _frameStart = _loc2_ != null ? _lastFrameStart : 0;
+ 		var _loc11_:Array<ASAny> = ASCompat.coerce(ASCompat.toBool(_loc2_) ? ASCompat.coerce(_loc2_.elements, Array) : null, Array);
+ 		var _loc8_ = _loc11_ != null ? _loc11_.length : 0;
+ 		if (_loc2_ != null && _loc2_ == _composedKeyframes[layerIndex] && !_forcePlayOnce && _loc7_.numChildren == _loc8_) {
+-			advanceHeldElements(_loc7_, _loc2_, _loc11_, _loc8_);
++			advanceHeldElements(_loc7_, _frameStart, _loc11_, _loc8_);
+ 			return;
+ 		}
+ 		_loc7_.blendMode = blendModeFor(ASCompat.toBool(_loc2_) ? _loc2_.blend : null);
+@@ -602,7 +626,7 @@ class Symbol extends DisplayObjectContainer {
+ 			}
+ 			if (_loc12_.type == "graphic") {
+ 				_loc9_ = ASCompat.toInt(_loc4_.firstFrame);
+-				_loc3_ = ASCompat.floatToInt(_currentFrame - ASCompat.toNumberField(_loc2_, "index"));
++				_loc3_ = _currentFrame - _frameStart;
+ 				if (_loc12_.loopMode == "singleframe") {
+ 					_loc12_.currentFrame = _loc9_;
+ 				} else if (_loc12_.loopMode == "loop") {
+@@ -628,11 +652,11 @@ class Symbol extends DisplayObjectContainer {
+ 		_composedKeyframes[layerIndex] = _loc2_;
+ 	}
+ 
+-	function advanceHeldElements(layer:Sprite, frameData:ASObject, elements:Array<ASAny>, numElements:Int) {
++	function advanceHeldElements(layer:Sprite, frameStart:Int, elements:Array<ASAny>, numElements:Int) {
+ 		var _loc7_ = 0;
+ 		var _loc8_:Symbol = null;
+ 		var _loc6_ = 0;
+-		var _loc5_ = ASCompat.floatToInt(_currentFrame - ASCompat.toNumberField(frameData, "index"));
++		var _loc5_ = _currentFrame - frameStart;
+ 		_loc7_ = 0;
+ 		while (_loc7_ < numElements) {
+ 			_loc8_ = ASCompat.reinterpretAs(layer.getChildAt(_loc7_), Symbol);
+@@ -652,11 +676,13 @@ class Symbol extends DisplayObjectContainer {
+ 		if (numChildren > 0) {
+ 			throw new Error("Method must only be called once");
+ 		}
++		_layerSprites = new Vector<Sprite>((_numLayers : UInt), true);
+ 		_loc1_ = 0;
+ 		while (_loc1_ < _numLayers) {
+ 			_loc2_ = new Sprite();
+ 			_loc2_.name = getLayerData(_loc1_).layerName;
+ 			addChild(_loc2_);
++			_layerSprites[_loc1_] = _loc2_;
+ 			_loc1_++;
+ 		}
+ 		applyMaskLayers();
+@@ -830,6 +856,17 @@ class Symbol extends DisplayObjectContainer {
+ 			sMatrix.setTo(ASCompat.toNumberField(data, "m00"), ASCompat.toNumberField(data, "m01"), ASCompat.toNumberField(data, "m10"),
+ 				ASCompat.toNumberField(data, "m11"), ASCompat.toNumberField(data, "m30"), ASCompat.toNumberField(data, "m31"));
+ 		}
++		if (_hasAppliedMatrix && sMatrix.a == _mA && sMatrix.b == _mB && sMatrix.c == _mC && sMatrix.d == _mD && sMatrix.tx == _mTx
++			&& sMatrix.ty == _mTy) {
++			return;
++		}
++		_mA = sMatrix.a;
++		_mB = sMatrix.b;
++		_mC = sMatrix.c;
++		_mD = sMatrix.d;
++		_mTx = sMatrix.tx;
++		_mTy = sMatrix.ty;
++		_hasAppliedMatrix = true;
+ 		var _loc3_ = scaleX == 0 || scaleY == 0;
+ 		transformationMatrix = sMatrix;
+ 		if (_loc3_ || scaleX == 0 || scaleY == 0) {
+@@ -839,7 +876,6 @@ class Symbol extends DisplayObjectContainer {
+ 
+ 	function setColor(data:ASObject) {
+ 		var _loc2_:String = null;
+-		var _loc3_:Array<ASAny> = null;
+ 		if (colorDataEquals(data, _lastColorData)) {
+ 			return;
+ 		}
+@@ -853,36 +889,33 @@ class Symbol extends DisplayObjectContainer {
+ 					&& num(data.greenOffset, 0) == 0 && num(data.blueOffset, 0) == 0 && num(data.alphaOffset, 0) == 0) {
+ 					_ownColorAlpha = num(data.alphaMultiplier, 1);
+ 				} else {
+-					_ownColorMatrix = Vector.ofArray(([
+-						num(data.redMultiplier, 1),
+-						0,
+-						0,
+-						0,
+-						num(data.redOffset, 0),
+-						0,
+-						num(data.greenMultiplier, 1),
+-						0,
+-						0,
+-						num(data.greenOffset, 0),
+-						0,
+-						0,
+-						num(data.bitmap, 1),
+-						0,
+-						num(data.blueOffset, 0),
+-						0,
+-						0,
+-						0,
+-						num(data.alphaMultiplier, 1),
+-						num(data.alphaOffset, 0)
+-					] : Array<Float>));
++					var m = _ownColorScratch;
++					if (m == null) {
++						m = new Vector<Float>((20 : UInt), true);
++						_ownColorScratch = m;
++					}
++					m[0] = num(data.redMultiplier, 1);
++					m[1] = 0; m[2] = 0; m[3] = 0;
++					m[4] = num(data.redOffset, 0);
++					m[5] = 0;
++					m[6] = num(data.greenMultiplier, 1);
++					m[7] = 0; m[8] = 0;
++					m[9] = num(data.greenOffset, 0);
++					m[10] = 0; m[11] = 0;
++					m[12] = num(data.bitmap, 1);
++					m[13] = 0;
++					m[14] = num(data.blueOffset, 0);
++					m[15] = 0; m[16] = 0; m[17] = 0;
++					m[18] = num(data.alphaMultiplier, 1);
++					m[19] = num(data.alphaOffset, 0);
++					_ownColorMatrix = m;
+ 				}
+ 			} else if (_loc2_ == "T" || _loc2_ == "Tint") {
+ 				_ownColorMatrix = ColorTransformStyle.animateTintMatrix(parseColor(data.tintColor), num(data.tintMultiplier, 1));
+ 			} else if (_loc2_ == "CBRT" || _loc2_ == "Brightness") {
+ 				_ownColorMatrix = ColorTransformStyle.animateBrightnessMatrix(num(data.brightness, 0));
+ 			} else {
+-				_loc3_ = ["Alpha", "CA"];
+-				_ownColorAlpha = _loc3_.indexOf(_loc2_) >= 0 ? num(data.alphaMultiplier, 1) : 1;
++				_ownColorAlpha = (_loc2_ == "Alpha" || _loc2_ == "CA") ? num(data.alphaMultiplier, 1) : 1;
+ 			}
+ 		}
+ 		updateComposedColor();
+@@ -977,7 +1010,7 @@ class Symbol extends DisplayObjectContainer {
+ 							_acfColorMatrix = _loc7_;
+ 							_loc4_.dispose();
+ 						}
+-					} else {
++					} else if (!brain.utils.PerfOptions.noFilters) {
+ 						_loc2_ = createFilter(_loc8_);
+ 						if (_loc2_ != null) {
+ 							if (_elementFilters == null) {
+@@ -1243,7 +1276,7 @@ class Symbol extends DisplayObjectContainer {
+ 	}
+ 
+ 	function getLayer(layerIndex:Int):Sprite {
+-		return ASCompat.reinterpretAs(getChildAt(layerIndex), Sprite);
++		return _layerSprites[layerIndex];
+ 	}
+ 
+ 	public function getNextLabel(afterLabel:String = null):String {
+@@ -1447,33 +1480,73 @@ class Symbol extends DisplayObjectContainer {
+ 		return _data.timeline.layers[layerIndex];
+ 	}
+ 
++	function buildFrameCache() {
++		_layerFramesCache = [];
++		_layerFrameStarts = [];
++		_layerFrameEnds = [];
++		var i = 0;
++		while (i < _numLayers) {
++			var frames:Array<ASAny> = ASCompat.coerce(getLayerData(i).frames, Array);
++			if (frames == null) {
++				frames = NO_KEYFRAMES;
++			}
++			var len = frames.length;
++			var starts = [];
++			var ends = [];
++			var j = 0;
++			while (j < len) {
++				var f:ASObject = frames[j];
++				var s = ASCompat.floatToInt(ASCompat.toNumberField(f, "index"));
++				var d = ASCompat.floatToInt(ASCompat.toNumberField(f, "duration"));
++				starts.push(s);
++				ends.push(s + d);
++				j++;
++			}
++			_layerFramesCache.push(frames);
++			_layerFrameStarts.push(starts);
++			_layerFrameEnds.push(ends);
++			i++;
++		}
++	}
++
+ 	function getFrameData(layerIndex:Int, frameIndex:Int):ASObject {
+-		var _loc8_:ASObject = null;
+ 		var _loc5_ = 0;
+ 		var _loc7_ = 0;
+-		var _loc6_:Array<ASAny> = ASCompat.coerce(getLayerData(layerIndex).frames, Array);
++		var _loc6_:Array<ASAny> = _layerFramesCache[layerIndex];
++		var starts:Array<Int> = _layerFrameStarts[layerIndex];
++		var ends:Array<Int> = _layerFrameEnds[layerIndex];
+ 		var _loc4_ = _loc6_.length;
++		if (_loc4_ == 0) {
++			return null;
++		}
++		if (_loc4_ == 1) {
++			if (starts[0] <= frameIndex && ends[0] > frameIndex) {
++				_lastFrameStart = starts[0];
++				return _loc6_[0];
++			}
++			return null;
++		}
+ 		var _loc3_ = _frameCursors[layerIndex];
+ 		if (_loc3_ >= 0) {
+-			_loc5_ = _loc3_;
+-			while (_loc5_ <= _loc3_ + 1 && _loc5_ < _loc4_) {
+-				_loc8_ = _loc6_[_loc5_];
+-				if (ASCompat.toNumberField(_loc8_, "index") <= frameIndex
+-					&& ASCompat.toNumber(_loc8_.index + _loc8_.duration) > frameIndex) {
+-					_frameCursors[layerIndex] = _loc5_;
+-					return _loc8_;
+-				}
+-				_loc5_++;
++			if (_loc3_ < _loc4_ && starts[_loc3_] <= frameIndex && ends[_loc3_] > frameIndex) {
++				_lastFrameStart = starts[_loc3_];
++				return _loc6_[_loc3_];
++			}
++			_loc5_ = _loc3_ + 1;
++			if (_loc5_ < _loc4_ && starts[_loc5_] <= frameIndex && ends[_loc5_] > frameIndex) {
++				_frameCursors[layerIndex] = _loc5_;
++				_lastFrameStart = starts[_loc5_];
++				return _loc6_[_loc5_];
+ 			}
+ 		}
+ 		_loc7_ = 0;
+ 		while (_loc7_ < _loc4_) {
+-			_loc8_ = _loc6_[_loc7_];
+-			if (ASCompat.toNumberField(_loc8_, "index") <= frameIndex && ASCompat.toNumber(_loc8_.index + _loc8_.duration) > frameIndex) {
++			if (starts[_loc7_] <= frameIndex && ends[_loc7_] > frameIndex) {
+ 				if (_loc3_ >= 0) {
+ 					_frameCursors[layerIndex] = _loc7_;
+ 				}
+-				return _loc8_;
++				_lastFrameStart = starts[_loc7_];
++				return _loc6_[_loc7_];
+ 			}
+ 			_loc7_++;
+ 		}
+diff --git a/src/starling/extensions/animate/styles/ColorTransformStyle.hx b/src/starling/extensions/animate/styles/ColorTransformStyle.hx
+index 2e2e20d..fe5ef90 100644
+--- a/src/starling/extensions/animate/styles/ColorTransformStyle.hx
++++ b/src/starling/extensions/animate/styles/ColorTransformStyle.hx
+@@ -23,6 +23,12 @@ class ColorTransformStyle extends MeshStyle {
+ 
+ 	public static final VERTEX_FORMAT:VertexDataFormat = MeshStyle.VERTEX_FORMAT.extend("colorMul0:float4, colorMul1:float4, colorMul2:float4, colorMul3:float4, colorOffset:float4");
+ 
++	static final MUL0_OFFSET:Int = VERTEX_FORMAT.getOffset("colorMul0");
++	static final MUL1_OFFSET:Int = VERTEX_FORMAT.getOffset("colorMul1");
++	static final MUL2_OFFSET:Int = VERTEX_FORMAT.getOffset("colorMul2");
++	static final MUL3_OFFSET:Int = VERTEX_FORMAT.getOffset("colorMul3");
++	static final OFFSET_OFFSET:Int = VERTEX_FORMAT.getOffset("colorOffset");
++
+ 	var _matrix:Vector<Float>;
+ 
+ 	var maskDiscard:Bool = false;
+@@ -238,21 +244,10 @@ class ColorTransformStyle extends MeshStyle {
+ 	}
+ 
+ 	function updateVertices() {
+-		var _loc2_ = 0;
+ 		if (vertexData == null) {
+ 			return;
+ 		}
+-		var _loc3_ = _matrix;
+-		var _loc1_ = vertexData.numVertices;
+-		_loc2_ = 0;
+-		while (_loc2_ < _loc1_) {
+-			vertexData.setPoint4D(_loc2_, "colorMul0", _loc3_[0], _loc3_[1], _loc3_[2], _loc3_[3]);
+-			vertexData.setPoint4D(_loc2_, "colorMul1", _loc3_[5], _loc3_[6], _loc3_[7], _loc3_[8]);
+-			vertexData.setPoint4D(_loc2_, "colorMul2", _loc3_[10], _loc3_[11], _loc3_[12], _loc3_[13]);
+-			vertexData.setPoint4D(_loc2_, "colorMul3", _loc3_[15], _loc3_[16], _loc3_[17], _loc3_[18]);
+-			vertexData.setPoint4D(_loc2_, "colorOffset", _loc3_[4] / 255, _loc3_[9] / 255, _loc3_[14] / 255, _loc3_[19] / 255);
+-			_loc2_++;
+-		}
++		vertexData.writeColorTransform20(MUL0_OFFSET, MUL1_OFFSET, MUL2_OFFSET, MUL3_OFFSET, OFFSET_OFFSET, _matrix);
+ 		setVertexDataChanged();
+ 	}
+ 
+diff --git a/src/starling/rendering/Painter.hx b/src/starling/rendering/Painter.hx
+index a16ea26..281733d 100644
+--- a/src/starling/rendering/Painter.hx
++++ b/src/starling/rendering/Painter.hx
+@@ -163,9 +163,15 @@ import starling.utils.SystemUtil;
+ 			_context.configureBackBuffer(ASCompat.floatToInt(viewPort.width), ASCompat.floatToInt(viewPort.height), antiAlias, enableDepthAndStencil,
+ 				contentScaleFactor != 1, supportBrowserZoom);
+ 		}
+-		_backBufferWidth = viewPort.width;
+-		_backBufferHeight = viewPort.height;
+-		_backBufferScaleFactor = contentScaleFactor;
++		if (_shareContext && _context != null && _context.backBufferWidth > 0 && _context.backBufferHeight > 0) {
++			_backBufferWidth = _context.backBufferWidth;
++			_backBufferHeight = _context.backBufferHeight;
++			_backBufferScaleFactor = brain.utils.PerfOptions.renderScale;
++		} else {
++			_backBufferWidth = viewPort.width;
++			_backBufferHeight = viewPort.height;
++			_backBufferScaleFactor = contentScaleFactor;
++		}
+ 	}
+ 
+ 	public function registerProgram(name:String, program:Program) {
+diff --git a/src/starling/rendering/RenderState.hx b/src/starling/rendering/RenderState.hx
+index d8efccc..1b211a6 100644
+--- a/src/starling/rendering/RenderState.hx
++++ b/src/starling/rendering/RenderState.hx
+@@ -59,18 +59,14 @@ class RenderState {
+ 	public function copyFrom(renderState:RenderState) {
+ 		var _loc4_:TextureBase = null;
+ 		var _loc5_:TextureBase = null;
+-		var _loc6_ = false;
+-		var _loc7_ = false;
+-		var _loc3_ = false;
+ 		var _loc2_ = false;
+ 		if (_onDrawRequired != null) {
+-			_loc4_ = _renderTarget != null ? _renderTarget.base : null;
+-			_loc5_ = renderState._renderTarget != null ? renderState._renderTarget.base : null;
+-			_loc6_ = ((_miscOptions : Int) & 0x0F00) != ((renderState._miscOptions : Int) & 0x0F00);
+-			_loc7_ = ((_miscOptions : Int) & 0xF000) != ((renderState._miscOptions : Int) & 0xF000);
+-			_loc3_ = ((_miscOptions : Int) & 0x0F0000) != ((renderState._miscOptions : Int) & 0x0F0000);
+ 			_loc2_ = _clipRect != null || renderState._clipRect != null ? !RectangleUtil.compare(_clipRect, renderState._clipRect) : false;
+-			if (_blendMode != renderState._blendMode || _loc4_ != _loc5_ || _loc2_ || _loc6_ || _loc7_ || _loc3_) {
++			if (_blendMode != renderState._blendMode
++				|| (_renderTarget != renderState._renderTarget
++					&& ((_renderTarget != null ? _renderTarget.base : null) != (renderState._renderTarget != null ? renderState._renderTarget.base : null)))
++				|| _loc2_
++				|| ((_miscOptions : Int) & 0x0FFF00) != ((renderState._miscOptions : Int) & 0x0FFF00)) {
+ 				_onDrawRequired();
+ 			}
+ 		}
+@@ -78,7 +74,14 @@ class RenderState {
+ 		_blendMode = renderState._blendMode;
+ 		_renderTarget = renderState._renderTarget;
+ 		_miscOptions = renderState._miscOptions;
+-		_modelviewMatrix.copyFrom(renderState._modelviewMatrix);
++		var dstM = _modelviewMatrix;
++		var srcM = renderState._modelviewMatrix;
++		dstM.a = srcM.a;
++		dstM.b = srcM.b;
++		dstM.c = srcM.c;
++		dstM.d = srcM.d;
++		dstM.tx = srcM.tx;
++		dstM.ty = srcM.ty;
+ 		if (_projectionMatrix3DRev != renderState._projectionMatrix3DRev) {
+ 			_projectionMatrix3DRev = renderState._projectionMatrix3DRev;
+ 			_projectionMatrix3D.copyFrom(renderState._projectionMatrix3D);
+diff --git a/src/starling/rendering/RenderWorkers.hx b/src/starling/rendering/RenderWorkers.hx
+index 884f241..d958d7a 100644
+--- a/src/starling/rendering/RenderWorkers.hx
++++ b/src/starling/rendering/RenderWorkers.hx
+@@ -95,6 +95,15 @@ class RenderWorkers {
+ 	/** How long an idle thread looks for work before it sleeps, in microseconds. **/
+ 	public static var spinMicros:Int = 0;
+ 
++	static var sSpinFromEnv:Bool = false;
++
++	public static function setCombatSpin(active:Bool):Void {
++		if (sSpinFromEnv) {
++			return;
++		}
++		spinMicros = 0;
++	}
++
+ 	public static var statForks:Int = 0;
+ 	public static var statTasks:Int = 0;
+ 	public static var statInline:Int = 0;
+@@ -205,11 +214,20 @@ class RenderWorkers {
+ 		var wanted = Std.parseInt(Std.string(Sys.getEnv("DRH_RENDER_THREADS")));
+ 		if (wanted == null) {
+ 			var args = Sys.args();
+-			var at = args.indexOf("--render-threads");
+-			if (at >= 0 && at + 1 < args.length) {
+-				wanted = Std.parseInt(args[at + 1]);
++			for (i in 0...args.length) {
++				var a = args[i];
++				if (StringTools.startsWith(a, "--render-threads=")) {
++					wanted = Std.parseInt(a.substr("--render-threads=".length));
++					break;
++				} else if (a == "--render-threads" && i + 1 < args.length) {
++					wanted = Std.parseInt(args[i + 1]);
++					break;
++				}
+ 			}
+ 		}
++		if (wanted == null && brain.utils.PerfOptions.renderThreads >= 0) {
++			wanted = brain.utils.PerfOptions.renderThreads;
++		}
+ 		if (wanted == null) {
+ 			wanted = defaultThreads();
+ 		}
+@@ -222,6 +240,7 @@ class RenderWorkers {
+ 		var spin = Std.parseInt(Std.string(Sys.getEnv("DRH_RENDER_SPIN_US")));
+ 		if (spin != null && spin >= 0) {
+ 			spinMicros = spin;
++			sSpinFromEnv = true;
+ 		}
+ 		var min = Std.parseInt(Std.string(Sys.getEnv("DRH_RENDER_MIN_CHILDREN")));
+ 		if (min != null && min > 0) {
+@@ -258,7 +277,16 @@ class RenderWorkers {
+ 	/** The threads made when none are asked for. **/
+ 	static function defaultThreads():Int {
+ 		var processors:Int = untyped __cpp__("(int)std::thread::hardware_concurrency()");
+-		return processors >= 2 ? DEFAULT_THREADS : 0;
++		if (processors <= 1) {
++			return 0;
++		}
++		if (processors <= 2) {
++			return 1;
++		}
++		if (processors <= 4) {
++			return 2;
++		}
++		return DEFAULT_THREADS;
+ 	}
+ 
+ 	static function canFork(painter:Painter):Bool {
+diff --git a/src/starling/rendering/VertexData.hx b/src/starling/rendering/VertexData.hx
+index a18207e..da0f12d 100644
+--- a/src/starling/rendering/VertexData.hx
++++ b/src/starling/rendering/VertexData.hx
+@@ -132,11 +132,53 @@ class VertexData {
+ 			}
+ 			target._tinted = target._tinted || _tinted;
+ 			_loc8_ = target._rawData;
+-			_loc8_.position = (targetVertexID * _vertexSize : UInt);
+-			_loc8_.writeBytes(_rawData, (vertexID * _vertexSize : UInt), (numVertices * _vertexSize : UInt));
++			var dstOff = targetVertexID * _vertexSize;
++			var srcOff = vertexID * _vertexSize;
++			var copyLen = numVertices * _vertexSize;
++			#if cpp
++			var dstData:openfl.utils.ByteArray.ByteArrayData = _loc8_;
++			var srcData:openfl.utils.ByteArray.ByteArrayData = _rawData;
++			if (copyLen > 0) {
++				if ((_loc8_.length : Int) >= dstOff + copyLen) {
++					dstData.blit(dstOff, srcData, srcOff, copyLen);
++				} else {
++					_loc8_.position = (dstOff : UInt);
++					_loc8_.writeBytes(_rawData, (srcOff : UInt), (copyLen : UInt));
++				}
++			}
+ 			if (matrix != null) {
+-				_loc11_ = targetVertexID * _vertexSize + _posOffset;
+-				_loc9_ = _loc11_ + numVertices * _vertexSize;
++				var ma = matrix.a;
++				var mb = matrix.b;
++				var mc = matrix.c;
++				var md = matrix.d;
++				var mtx = matrix.tx;
++				var mty = matrix.ty;
++				var pos = dstOff + _posOffset;
++				var endPos = pos + copyLen;
++				if (ma == 1 && mb == 0 && mc == 0 && md == 1) {
++					if (mtx != 0 || mty != 0) {
++						while (pos < endPos) {
++							dstData.setFloat(pos, dstData.getFloat(pos) + mtx);
++							dstData.setFloat(pos + 4, dstData.getFloat(pos + 4) + mty);
++							pos += _vertexSize;
++						}
++					}
++				} else {
++					while (pos < endPos) {
++						var vx = dstData.getFloat(pos);
++						var vy = dstData.getFloat(pos + 4);
++						dstData.setFloat(pos, ma * vx + mc * vy + mtx);
++						dstData.setFloat(pos + 4, md * vy + mb * vx + mty);
++						pos += _vertexSize;
++					}
++				}
++			}
++			#else
++			_loc8_.position = (dstOff : UInt);
++			_loc8_.writeBytes(_rawData, (srcOff : UInt), (copyLen : UInt));
++			if (matrix != null) {
++				_loc11_ = dstOff + _posOffset;
++				_loc9_ = _loc11_ + copyLen;
+ 				while (_loc11_ < _loc9_) {
+ 					_loc8_.position = (_loc11_ : UInt);
+ 					_loc12_ = _loc8_.readFloat();
+@@ -147,6 +189,7 @@ class VertexData {
+ 					_loc11_ += _vertexSize;
+ 				}
+ 			}
++			#end
+ 		} else {
+ 			if (target._numVertices < targetVertexID + numVertices) {
+ 				target.numVertices = targetVertexID + numVertices;
+@@ -584,6 +627,33 @@ class VertexData {
+ 		var _loc5_ = attrName == "position" ? _posOffset : getAttribute(attrName).offset;
+ 		var _loc6_ = vertexID * _vertexSize + _loc5_;
+ 		var _loc9_ = _loc6_ + numVertices * _vertexSize;
++		#if cpp
++		var raw:openfl.utils.ByteArray.ByteArrayData = _rawData;
++		var ma = matrix.a;
++		var mb = matrix.b;
++		var mc = matrix.c;
++		var md = matrix.d;
++		var mtx = matrix.tx;
++		var mty = matrix.ty;
++		if (ma == 1 && mb == 0 && mc == 0 && md == 1) {
++			if (mtx == 0 && mty == 0) {
++				return;
++			}
++			while (_loc6_ < _loc9_) {
++				raw.setFloat(_loc6_, raw.getFloat(_loc6_) + mtx);
++				raw.setFloat(_loc6_ + 4, raw.getFloat(_loc6_ + 4) + mty);
++				_loc6_ += _vertexSize;
++			}
++		} else {
++			while (_loc6_ < _loc9_) {
++				_loc7_ = raw.getFloat(_loc6_);
++				_loc8_ = raw.getFloat(_loc6_ + 4);
++				raw.setFloat(_loc6_, ma * _loc7_ + mc * _loc8_ + mtx);
++				raw.setFloat(_loc6_ + 4, md * _loc8_ + mb * _loc7_ + mty);
++				_loc6_ += _vertexSize;
++			}
++		}
++		#else
+ 		while (_loc6_ < _loc9_) {
+ 			_rawData.position = (_loc6_ : UInt);
+ 			_loc7_ = _rawData.readFloat();
+@@ -593,6 +663,66 @@ class VertexData {
+ 			_rawData.writeFloat(matrix.d * _loc8_ + matrix.b * _loc7_ + matrix.ty);
+ 			_loc6_ += _vertexSize;
+ 		}
++		#end
++	}
++
++	public function fillFloatAtOffset(attrOffset:Int, value:Float, vertexID:Int, numVertices:Int):Void {
++		if (vertexID < 0 || numVertices <= 0 || vertexID + numVertices > _numVertices) {
++			return;
++		}
++		var pos = vertexID * _vertexSize + attrOffset;
++		var endPos = pos + numVertices * _vertexSize;
++		#if cpp
++		var raw:openfl.utils.ByteArray.ByteArrayData = _rawData;
++		while (pos < endPos) {
++			raw.setFloat(pos, value);
++			pos += _vertexSize;
++		}
++		#else
++		while (pos < endPos) {
++			_rawData.position = (pos : UInt);
++			_rawData.writeFloat(value);
++			pos += _vertexSize;
++		}
++		#end
++	}
++
++	public function writeColorTransform20(off0:Int, off1:Int, off2:Int, off3:Int, off4:Int, m:Vector<Float>):Void {
++		if (_numVertices <= 0 || m == null) {
++			return;
++		}
++		#if cpp
++		var m0 = m[0]; var m1 = m[1]; var m2 = m[2]; var m3 = m[3]; var o0 = m[4] / 255.0;
++		var m5 = m[5]; var m6 = m[6]; var m7 = m[7]; var m8 = m[8]; var o1 = m[9] / 255.0;
++		var m10 = m[10]; var m11 = m[11]; var m12 = m[12]; var m13 = m[13]; var o2 = m[14] / 255.0;
++		var m15 = m[15]; var m16 = m[16]; var m17 = m[17]; var m18 = m[18]; var o3 = m[19] / 255.0;
++		var raw:openfl.utils.ByteArray.ByteArrayData = _rawData;
++		var base = 0;
++		var endBase = _numVertices * _vertexSize;
++		while (base < endBase) {
++			var p0 = base + off0;
++			raw.setFloat(p0, m0); raw.setFloat(p0 + 4, m1); raw.setFloat(p0 + 8, m2); raw.setFloat(p0 + 12, m3);
++			var p1 = base + off1;
++			raw.setFloat(p1, m5); raw.setFloat(p1 + 4, m6); raw.setFloat(p1 + 8, m7); raw.setFloat(p1 + 12, m8);
++			var p2 = base + off2;
++			raw.setFloat(p2, m10); raw.setFloat(p2 + 4, m11); raw.setFloat(p2 + 8, m12); raw.setFloat(p2 + 12, m13);
++			var p3 = base + off3;
++			raw.setFloat(p3, m15); raw.setFloat(p3 + 4, m16); raw.setFloat(p3 + 8, m17); raw.setFloat(p3 + 12, m18);
++			var p4 = base + off4;
++			raw.setFloat(p4, o0); raw.setFloat(p4 + 4, o1); raw.setFloat(p4 + 8, o2); raw.setFloat(p4 + 12, o3);
++			base += _vertexSize;
++		}
++		#else
++		var i = 0;
++		while (i < _numVertices) {
++			setPoint4D(i, "colorMul0", m[0], m[1], m[2], m[3]);
++			setPoint4D(i, "colorMul1", m[5], m[6], m[7], m[8]);
++			setPoint4D(i, "colorMul2", m[10], m[11], m[12], m[13]);
++			setPoint4D(i, "colorMul3", m[15], m[16], m[17], m[18]);
++			setPoint4D(i, "colorOffset", m[4] / 255, m[9] / 255, m[14] / 255, m[19] / 255);
++			i++;
++		}
++		#end
+ 	}
+ 
+ 	public function translatePoints(attrName:String, deltaX:Float, deltaY:Float, vertexID:Int = 0, numVertices:Int = -1) {
+diff --git a/src/starling/styles/MultiAtlasStyle.hx b/src/starling/styles/MultiAtlasStyle.hx
+index 1b0497d..9de6604 100644
+--- a/src/starling/styles/MultiAtlasStyle.hx
++++ b/src/starling/styles/MultiAtlasStyle.hx
+@@ -21,6 +21,8 @@ class MultiAtlasStyle extends MeshStyle {
+ 
+ 	public static final FORMAT:VertexDataFormat = MeshStyle.VERTEX_FORMAT.extend("texture:float1");
+ 
++	static final TEXTURE_OFFSET:Int = FORMAT.getOffset("texture");
++
+ 	public var extraRoots:Array<Texture> = [];
+ 
+ 	public function new() {
+@@ -29,7 +31,13 @@ class MultiAtlasStyle extends MeshStyle {
+ 
+ 	override public function copyFrom(meshStyle:MeshStyle) {
+ 		super.copyFrom(meshStyle);
+-		extraRoots = Std.isOfType(meshStyle, MultiAtlasStyle) ? (cast meshStyle : MultiAtlasStyle).extraRoots.copy() : [];
++		extraRoots.resize(0);
++		if (Std.isOfType(meshStyle, MultiAtlasStyle)) {
++			var srcRoots = (cast meshStyle : MultiAtlasStyle).extraRoots;
++			for (i in 0...srcRoots.length) {
++				extraRoots.push(srcRoots[i]);
++			}
++		}
+ 	}
+ 
+ 	override public function createEffect():MeshEffect {
+@@ -110,10 +118,7 @@ class MultiAtlasStyle extends MeshStyle {
+ 			index = target.extraRoots.length;
+ 		}
+ 		var count = numVertices < 0 ? _vertexData.numVertices - vertexID : numVertices;
+-		var data = target._vertexData;
+-		for (i in 0...count) {
+-			data.setFloat(targetVertexID + i, "texture", index);
+-		}
++		target._vertexData.fillFloatAtOffset(TEXTURE_OFFSET, index, targetVertexID, count);
+ 	}
+ 
+ 	override public function get_vertexFormat():VertexDataFormat {
+diff --git a/src/starling/textures/ConcreteTexture.hx b/src/starling/textures/ConcreteTexture.hx
+index 5de2668..69148f5 100644
+--- a/src/starling/textures/ConcreteTexture.hx
++++ b/src/starling/textures/ConcreteTexture.hx
+@@ -35,6 +35,8 @@ import starling.utils.Execute;
+ 
+ 	var _dataUploaded:Bool = false;
+ 
++	public var _mipScale:Float = 1;
++
+ 	public function new(base:TextureBase, format:String, width:Int, height:Int, mipMapping:Bool, premultipliedAlpha:Bool,
+ 			optimizedForRenderTexture:Bool = false, scale:Float = 1) {
+ 		super();
+@@ -165,11 +167,11 @@ import starling.utils.Execute;
+ 	}
+ 
+ 	override public function get_width():Float {
+-		return _width / _scale;
++		return (_width / _scale) * _mipScale;
+ 	}
+ 
+ 	override public function get_height():Float {
+-		return _height / _scale;
++		return (_height / _scale) * _mipScale;
+ 	}
+ 
+ 	override public function get_nativeWidth():Float {
+diff --git a/src/starling/utils/MatrixUtil.hx b/src/starling/utils/MatrixUtil.hx
+index 26f3fca..90864e0 100644
+--- a/src/starling/utils/MatrixUtil.hx
++++ b/src/starling/utils/MatrixUtil.hx
+@@ -104,16 +104,29 @@ class MatrixUtil {
+ 	}
+ 
+ 	public static function prependMatrix(base:Matrix, prep:Matrix) {
+-		base.setTo(base.a * prep.a
+-			+ base.c * prep.b, base.b * prep.a
+-			+ base.d * prep.b, base.a * prep.c
+-			+ base.c * prep.d, base.b * prep.c
+-			+ base.d * prep.d,
+-			base.tx
+-			+ base.a * prep.tx
+-			+ base.c * prep.ty, base.ty
+-			+ base.b * prep.tx
+-			+ base.d * prep.ty);
++		var pa = prep.a;
++		var pb = prep.b;
++		var pc = prep.c;
++		var pd = prep.d;
++		var ptx = prep.tx;
++		var pty = prep.ty;
++		if (pa == 1 && pb == 0 && pc == 0 && pd == 1) {
++			if (ptx != 0 || pty != 0) {
++				base.tx += base.a * ptx + base.c * pty;
++				base.ty += base.b * ptx + base.d * pty;
++			}
++			return;
++		}
++		var ba = base.a;
++		var bb = base.b;
++		var bc = base.c;
++		var bd = base.d;
++		base.a = ba * pa + bc * pb;
++		base.b = bb * pa + bd * pb;
++		base.c = ba * pc + bc * pd;
++		base.d = bb * pc + bd * pd;
++		base.tx += ba * ptx + bc * pty;
++		base.ty += bb * ptx + bd * pty;
+ 	}
+ 
+ 	public static function prependTranslation(matrix:Matrix, tx:Float, ty:Float) {
+diff --git a/src/town/InventoryTownSubState.hx b/src/town/InventoryTownSubState.hx
+index b57b891..e7dd70b 100644
+--- a/src/town/InventoryTownSubState.hx
++++ b/src/town/InventoryTownSubState.hx
+@@ -16,6 +16,12 @@ class InventoryTownSubState extends TownSubState {
+ 
+ 	var mStartAtCategoryTab:String = "";
+ 
++	var mInventoryDirty:Bool = true;
++
++	var mPreparedAvatarId:UInt = 0;
++
++	var mPreparedSkinId:UInt = 0;
++
+ 	public function new(dbFacade:DBFacade, townStateMachine:TownStateMachine) {
+ 		super(dbFacade, townStateMachine, "InventoryTownSubState");
+ 		mEventComponent = new EventComponent(mDBFacade);
+@@ -23,6 +29,9 @@ class InventoryTownSubState extends TownSubState {
+ 
+ 	override public function destroy() {
+ 		if (mUIInventory != null) {
++			if (mUIInventory.root.parent == mRoot) {
++				mRoot.removeChild(mUIInventory.root);
++			}
+ 			mUIInventory.destroy();
+ 			mUIInventory = null;
+ 		}
+@@ -35,42 +44,84 @@ class InventoryTownSubState extends TownSubState {
+ 		mUIInventory = new UIInventory(mDBFacade, mTownStateMachine.townHeader, null, function():Bool {
+ 			return mTownStateMachine.currentStateName == "InventoryTownSubState";
+ 		});
++		mRoot.addChild(mUIInventory.root);
++		mEventComponent.addListener("DB_ACCOUNT_INFO_RESPONSE", function(param1:events.DBAccountResponseEvent) {
++			mInventoryDirty = true;
++			if (mTownStateMachine != null && mTownStateMachine.currentStateName == "InventoryTownSubState") {
++				mUIInventory.refresh();
++				mInventoryDirty = false;
++			}
++		});
++		mEventComponent.addListener("ACTIVE_AVATAR_CHANGED_EVENT", function(param1:flash.events.Event) {
++			mInventoryDirty = true;
++		});
++	}
++
++	public function prewarm() {
++		if (mUIInventory == null || !mInventoryDirty || mDBFacade == null || mDBFacade.dbAccountInfo == null
++			|| mDBFacade.dbAccountInfo.activeAvatarInfo == null) {
++			return;
++		}
++		if (mUIInventory.root.parent != mRoot) {
++			mRoot.addChild(mUIInventory.root);
++		}
++		ensureAttachedHidden();
++		mPreparedAvatarId = mDBFacade.dbAccountInfo.activeAvatarInfo.id;
++		mPreparedSkinId = mDBFacade.dbAccountInfo.activeAvatarInfo.skinId;
++		mUIInventory.refresh(true, false, true);
++		mInventoryDirty = false;
+ 	}
+ 
+ 	public function setRevealedState(revealItemTypeId:UInt, offerId:UInt, showEquipOption:Bool = false) {
++		mInventoryDirty = true;
+ 		mUIInventory.setRevealedState(revealItemTypeId, offerId, showEquipOption);
+ 	}
+ 
+ 	override public function enterState() {
+-		mRoot.addChild(mUIInventory.root);
++		if (mUIInventory.root.parent != mRoot) {
++			mRoot.addChild(mUIInventory.root);
++		}
+ 		super.enterState();
+ 		mTownStateMachine.townHeader.showCloseButton(true);
+-		if (mStartAtCategoryTab != "") {
++		var curAvatar = (mDBFacade != null && mDBFacade.dbAccountInfo != null) ? mDBFacade.dbAccountInfo.activeAvatarInfo : null;
++		var curAvatarId:UInt = curAvatar != null ? curAvatar.id : (0 : UInt);
++		var curSkinId:UInt = curAvatar != null ? curAvatar.skinId : (0 : UInt);
++		if (curAvatarId != mPreparedAvatarId || curSkinId != mPreparedSkinId) {
++			mInventoryDirty = true;
++			mPreparedAvatarId = curAvatarId;
++			mPreparedSkinId = curSkinId;
++		}
++		var forceTabSwitch = mStartAtCategoryTab != "";
++		if (forceTabSwitch) {
+ 			mUIInventory.currentTab = mStartAtCategoryTab;
++			mInventoryDirty = true;
+ 		}
+-		mEventComponent.addListener("DB_ACCOUNT_INFO_RESPONSE", function(param1:events.DBAccountResponseEvent) {
+-			mUIInventory.refresh();
+-		});
+ 		super.resetHeaderLinks();
+ 		super.setupHeaderLinks();
+ 		mDBFacade.menuNavigationController.pushNewLayer("INVENTORY_MENU", mTownStateMachine.townHeader.determineCallback,
+ 			mTownStateMachine.townHeader.closeButton, mTownStateMachine.townHeader.closeButton);
+-		mUIInventory.refresh(true);
++		if (mInventoryDirty) {
++			mUIInventory.refresh(true);
++			mInventoryDirty = false;
++		} else {
++			mTownStateMachine.townHeader.title = facade.Locale.getString("INVENTORY_HEADER");
++		}
+ 		mUIInventory.animateEntry();
+ 		mUIInventory.setupCategoryNavigation("INVENTORY_MENU");
+ 	}
+ 
+ 	override public function exitState() {
+ 		mDBFacade.menuNavigationController.popLayer("INVENTORY_MENU");
+-		mRoot.removeChild(mUIInventory.root);
+ 		mUIInventory.exitState();
+-		mEventComponent.removeListener("DB_ACCOUNT_INFO_RESPONSE");
+ 		super.exitState();
+ 	}
+ 
+ 	@:isVar public var startAtCategoryTab(never, set):String;
+ 
+ 	public function set_startAtCategoryTab(category:String):String {
++		if (category != "") {
++			mInventoryDirty = true;
++		}
+ 		return mStartAtCategoryTab = category;
+ 	}
+ }
+diff --git a/src/town/MapTownSubState.hx b/src/town/MapTownSubState.hx
+index 69ce057..23e76d3 100644
+--- a/src/town/MapTownSubState.hx
++++ b/src/town/MapTownSubState.hx
+@@ -32,6 +32,10 @@ class MapTownSubState extends TownSubState {
+ 
+ 	var mUILeaderboard:UILeaderboard;
+ 
++	var mPreparedAvatarId:UInt = 0;
++
++	var mPreparedSkinId:UInt = 0;
++
+ 	public function new(dbFacade:DBFacade, townStateMachine:TownStateMachine) {
+ 		super(dbFacade, townStateMachine, "MapTownSubState");
+ 		mAssetLoadingComponent = new AssetLoadingComponent(dbFacade);
+@@ -57,7 +61,14 @@ class MapTownSubState extends TownSubState {
+ 		}
+ 	}
+ 
+-	function initMap() {
++	public function prewarm() {
++		if (mWorldMap == null || mWorldMap.isInitialized || mTownStateMachine == null || mDBFacade == null || mDBFacade.dbAccountInfo == null
++			|| mDBFacade.dbAccountInfo.activeAvatarInfo == null) {
++			return;
++		}
++		ensureAttachedHidden();
++		mPreparedAvatarId = mDBFacade.dbAccountInfo.activeAvatarInfo.id;
++		mPreparedSkinId = mDBFacade.dbAccountInfo.activeAvatarInfo.skinId;
+ 		var tavernCallback:ASFunction = function() {
+ 			mTownStateMachine.enterTavernState(true);
+ 		};
+@@ -68,6 +79,32 @@ class MapTownSubState extends TownSubState {
+ 			mTownStateMachine.enterShopState(true, "STUFF");
+ 		};
+ 		mWorldMap.initialize(tavernCallback, inventoryCallback, shopCallback, mTownStateMachine.enterHomeState);
++		mWorldMap.suspend();
++	}
++
++	function initMap() {
++		var curAvatar = (mDBFacade != null && mDBFacade.dbAccountInfo != null) ? mDBFacade.dbAccountInfo.activeAvatarInfo : null;
++		var curAvatarId:UInt = curAvatar != null ? curAvatar.id : (0 : UInt);
++		var curSkinId:UInt = curAvatar != null ? curAvatar.skinId : (0 : UInt);
++		if (mWorldMap.isInitialized && (curAvatarId != mPreparedAvatarId || curSkinId != mPreparedSkinId)) {
++			mWorldMap.deinit();
++		}
++		var tavernCallback:ASFunction = function() {
++			mTownStateMachine.enterTavernState(true);
++		};
++		var inventoryCallback:ASFunction = function() {
++			mTownStateMachine.enterInventoryState(true, GMInventoryBase.POWERUP_CATEGORY);
++		};
++		var shopCallback:ASFunction = function() {
++			mTownStateMachine.enterShopState(true, "STUFF");
++		};
++		if (mWorldMap.isInitialized) {
++			mWorldMap.resume();
++		} else {
++			mPreparedAvatarId = curAvatarId;
++			mPreparedSkinId = curSkinId;
++			mWorldMap.initialize(tavernCallback, inventoryCallback, shopCallback, mTownStateMachine.enterHomeState);
++		}
+ 		mUILeaderboard = mDBFacade.mainStateMachine.leaderboard;
+ 		mUILeaderboard.setRootMovieClip(mRootMovieClip);
+ 		mUILeaderboard.currentStateName = "MapTownSubState";
+@@ -82,7 +119,7 @@ class MapTownSubState extends TownSubState {
+ 		mEventComponent.addListener(FriendInfo.FRIEND_SCORES_PARSED, function(param1:flash.events.Event) {
+ 			var currentNodeButton:UIObject;
+ 			popBattlePopupLayer();
+-			mWorldMap.deinit();
++			mWorldMap.suspend();
+ 			initMap();
+ 			mWorldMap.releaseUltimateRampagePopup();
+ 			currentNodeButton = mWorldMap.getCurrentNodeButton();
+@@ -105,7 +142,7 @@ class MapTownSubState extends TownSubState {
+ 		super.exitState();
+ 		mDBFacade.playerActivityCount.dropHeldAction();
+ 		popBattlePopupLayer();
+-		mWorldMap.deinit();
++		mWorldMap.suspend();
+ 		mDBFacade.menuNavigationController.popLayer("MAP_MENU");
+ 		if (mWorkComponent != null) {
+ 			mWorkComponent.destroy();
+@@ -133,7 +170,7 @@ class MapTownSubState extends TownSubState {
+ 
+ 	override public function destroy() {
+ 		if (mWorldMap != null) {
+-			mWorldMap.deinit();
++			mWorldMap.destroy();
+ 			mWorldMap = null;
+ 		}
+ 		if (mEventComponent != null) {
+diff --git a/src/town/TownStateMachine.hx b/src/town/TownStateMachine.hx
+index 0cf64f4..c5d4f2c 100644
+--- a/src/town/TownStateMachine.hx
++++ b/src/town/TownStateMachine.hx
+@@ -56,6 +56,10 @@ class TownStateMachine extends StateMachine {
+ 
+ 	var mDBFacade:DBFacade;
+ 
++	var mPrewarmed:Bool = false;
++
++	var mPrewarmWork:brain.workLoop.LogicalWorkComponent;
++
+ 	public function new(dbFacade:DBFacade) {
+ 		super();
+ 		mDBFacade = dbFacade;
+@@ -64,6 +68,10 @@ class TownStateMachine extends StateMachine {
+ 	}
+ 
+ 	override public function destroy() {
++		if (mPrewarmWork != null) {
++			mPrewarmWork.destroy();
++			mPrewarmWork = null;
++		}
+ 		mHomeState.destroy();
+ 		mInventoryState.destroy();
+ 		mTavernState.destroy();
+@@ -89,6 +97,10 @@ class TownStateMachine extends StateMachine {
+ 		mTownSwfAsset = null;
+ 		mMainMenuSwfAsset = null;
+ 		mCreditsState = null;
++		if (mPrewarmWork != null) {
++			mPrewarmWork.destroy();
++			mPrewarmWork = null;
++		}
+ 		mDBFacade = null;
+ 		super.destroy();
+ 	}
+@@ -161,6 +173,22 @@ class TownStateMachine extends StateMachine {
+ 		mTownHeader.show();
+ 		mTownHeader.showCloseButton(false);
+ 		this.transitionToState(mHomeState);
++		if (!mPrewarmed && mDBFacade != null) {
++			mPrewarmed = true;
++			if (mPrewarmWork == null) {
++				mPrewarmWork = new brain.workLoop.LogicalWorkComponent(mDBFacade, "TownPrewarm");
++			}
++			mPrewarmWork.doLater(0.35, function(_:brain.clock.GameClock) {
++				if (mDBFacade != null && mMapState != null && currentStateName == "HomeState") {
++					mMapState.prewarm();
++				}
++			});
++			mPrewarmWork.doLater(0.75, function(_:brain.clock.GameClock) {
++				if (mDBFacade != null && mInventoryState != null && currentStateName == "HomeState") {
++					mInventoryState.prewarm();
++				}
++			});
++		}
+ 	}
+ 
+ 	public function enterInventoryState(returnToMapStateOnClose:Bool = false, tabCategory:String = "", revealItemTypeId:UInt = (0 : UInt),
+@@ -228,8 +256,16 @@ class TownStateMachine extends StateMachine {
+ 	}
+ 
+ 	public function exit() {
+-		mTownHeader.hide();
+-		this.currentState.exitState();
+-		this.currentState = null;
++		if (mPrewarmWork != null) {
++			mPrewarmWork.destroy();
++			mPrewarmWork = null;
++		}
++		if (mTownHeader != null) {
++			mTownHeader.hide();
++		}
++		if (this.currentState != null) {
++			this.currentState.exitState();
++			this.currentState = null;
++		}
+ 	}
+ }
+diff --git a/src/town/TownSubState.hx b/src/town/TownSubState.hx
+index 830a261..6954252 100644
+--- a/src/town/TownSubState.hx
++++ b/src/town/TownSubState.hx
+@@ -24,6 +24,8 @@ class TownSubState extends State {
+ 
+ 	var mTimeEnter:Float = Math.NaN;
+ 
++	var mAddedToScene:Bool = false;
++
+ 	public function new(dbFacade:DBFacade, townStateMachine:TownStateMachine, stateName:String) {
+ 		super(stateName);
+ 		mDBFacade = dbFacade;
+@@ -33,7 +35,21 @@ class TownSubState extends State {
+ 	override public function destroy() {
+ 		if (mHomeButton != null) {
+ 			mHomeButton.destroy();
++			mHomeButton = null;
++		}
++		if (mRootMovieClip != null && mRoot != null && mRootMovieClip.parent == mRoot) {
++			mRoot.removeChild(mRootMovieClip);
+ 		}
++		mRootMovieClip = null;
++		if (mSceneGraphComponent != null) {
++			if (mAddedToScene && mRoot != null) {
++				mSceneGraphComponent.removeChild(mRoot);
++				mAddedToScene = false;
++			}
++			mSceneGraphComponent.destroy();
++			mSceneGraphComponent = null;
++		}
++		mRoot = null;
+ 		mTownStateMachine = null;
+ 		mDBFacade = null;
+ 		super.destroy();
+@@ -58,12 +74,23 @@ class TownSubState extends State {
+ 		mTownStateMachine.townHeader.resetButtonLinks();
+ 	}
+ 
++	function ensureAttachedHidden() {
++		if (mSceneGraphComponent == null) {
++			mSceneGraphComponent = new SceneGraphComponent(mDBFacade, "TownSubState");
++		}
++		if (!mAddedToScene) {
++			mRoot.visible = false;
++			mSceneGraphComponent.addChild(mRoot, (50 : UInt));
++			mAddedToScene = true;
++		}
++	}
++
+ 	override public function enterState() {
+ 		super.enterState();
+ 		mTimeEnter = mDBFacade.gameClock.realTime;
+ 		mDBFacade.metrics.log("AreaEnter", {"areaType": this.name});
+-		mSceneGraphComponent = new SceneGraphComponent(mDBFacade, "TownSubState");
+-		mSceneGraphComponent.addChild(mRoot, (50 : UInt));
++		ensureAttachedHidden();
++		mRoot.visible = true;
+ 		if (mTownStateMachine.leaderboard != null) {
+ 			mTownStateMachine.leaderboard.hidePopup();
+ 		}
+@@ -75,9 +102,7 @@ class TownSubState extends State {
+ 			"areaType": this.name,
+ 			"timeSpentSeconds": _loc1_
+ 		});
+-		mSceneGraphComponent.removeChild(mRoot);
+-		mSceneGraphComponent.destroy();
+-		mSceneGraphComponent = null;
++		mRoot.visible = false;
+ 		super.exitState();
+ 	}
+ }
+diff --git a/src/uI/inventory/UIInventory.hx b/src/uI/inventory/UIInventory.hx
+index add54a8..69cd16a 100644
+--- a/src/uI/inventory/UIInventory.hx
++++ b/src/uI/inventory/UIInventory.hx
+@@ -106,6 +106,22 @@ class UIInventory {
+ 
+ 	var mWantPets:Bool = false;
+ 
++	var mHeroPickerDirty:Bool = true;
++
++	var mStacksPickerDirty:Bool = true;
++
++	var mPetsPickerDirty:Bool = true;
++
++	var mStuffPickerDirty:Bool = true;
++
++	var mHeroPickerResync:Bool = true;
++
++	var mStacksPickerResync:Bool = true;
++
++	var mPetsPickerResync:Bool = true;
++
++	var mStuffPickerResync:Bool = true;
++
+ 	var mItems:Vector<UIInventoryItem>;
+ 
+ 	var mInventoryGridElements:Vector<MovieClip>;
+@@ -882,7 +898,7 @@ class UIInventory {
+ 		}
+ 	}
+ 
+-	public function refresh(resync:Bool = false, dontRefreshChestSelection:Bool = false) {
++	public function refresh(resync:Bool = false, dontRefreshChestSelection:Bool = false, skipHeader:Bool = false) {
+ 		var currentTabIsValidCategory:Bool;
+ 		var tabButton:UIRadioButton;
+ 		var iter:IMapIterator;
+@@ -892,15 +908,19 @@ class UIInventory {
+ 		if (resync) {
+ 			mBoosterCard.hide();
+ 		}
+-		if (mTownHeader != null) {
++		if (!skipHeader && mTownHeader != null) {
+ 			mTownHeader.title = Locale.getString("INVENTORY_HEADER");
+ 		}
+-		mHeroWithEquipPicker.refresh(resync);
+-		mStacksWithEquipPicker.refresh(resync);
+-		if (mWantPets) {
+-			mPetsWithEquipPicker.refresh(resync);
++		mHeroPickerDirty = true;
++		mStacksPickerDirty = true;
++		mPetsPickerDirty = true;
++		mStuffPickerDirty = true;
++		if (resync) {
++			mHeroPickerResync = true;
++			mStacksPickerResync = true;
++			mPetsPickerResync = true;
++			mStuffPickerResync = true;
+ 		}
+-		mStuffWithEquipPicker.refresh(resync);
+ 		buildCategories();
+ 		if (mDungeonRewardPanel != null) {
+ 			mDungeonRewardPanel.refresh();
+@@ -1105,7 +1125,11 @@ class UIInventory {
+ 			}
+ 			mStuffWithEquipPicker.hide();
+ 			mAddStorageButton.visible = true;
+-			mHeroWithEquipPicker.refresh(false);
++			if (mHeroPickerDirty) {
++				mHeroWithEquipPicker.refresh(mHeroPickerResync);
++				mHeroPickerDirty = false;
++				mHeroPickerResync = false;
++			}
+ 			mHeroWithEquipPicker.show();
+ 			if (mDungeonRewardPanel != null) {
+ 				mDungeonRewardPanel.show();
+@@ -1117,14 +1141,22 @@ class UIInventory {
+ 			}
+ 			mStuffWithEquipPicker.hide();
+ 			mAddStorageButton.visible = false;
+-			mStacksWithEquipPicker.refresh(false);
++			if (mStacksPickerDirty) {
++				mStacksWithEquipPicker.refresh(mStacksPickerResync);
++				mStacksPickerDirty = false;
++				mStacksPickerResync = false;
++			}
+ 			mStacksWithEquipPicker.show();
+ 		} else if (mWantPets && mCurrentTab == GMInventoryBase.PET_CATEGORY) {
+ 			mHeroWithEquipPicker.hide();
+ 			mStacksWithEquipPicker.hide();
+ 			mStuffWithEquipPicker.hide();
+ 			mAddStorageButton.visible = false;
+-			mPetsWithEquipPicker.refresh(false);
++			if (mPetsPickerDirty) {
++				mPetsWithEquipPicker.refresh(mPetsPickerResync);
++				mPetsPickerDirty = false;
++				mPetsPickerResync = false;
++			}
+ 			mPetsWithEquipPicker.show();
+ 		} else if (mWantPets && mCurrentTab == GMInventoryBase.STUFF_CATEGORY) {
+ 			mHeroWithEquipPicker.hide();
+@@ -1133,7 +1165,11 @@ class UIInventory {
+ 				mPetsWithEquipPicker.hide();
+ 			}
+ 			mAddStorageButton.visible = false;
+-			mStuffWithEquipPicker.refresh(false);
++			if (mStuffPickerDirty) {
++				mStuffWithEquipPicker.refresh(mStuffPickerResync);
++				mStuffPickerDirty = false;
++				mStuffPickerResync = false;
++			}
+ 			mStuffWithEquipPicker.show();
+ 		}
+ 		_loc7_ = 0;
+diff --git a/src/uI/map/UIMapBattlePopup.hx b/src/uI/map/UIMapBattlePopup.hx
+index 406cb10..e6d2172 100644
+--- a/src/uI/map/UIMapBattlePopup.hx
++++ b/src/uI/map/UIMapBattlePopup.hx
+@@ -70,6 +70,10 @@ class UIMapBattlePopup extends DBUIPopup {
+ 
+ 	var mOwnsNavigationLayer:Bool = false;
+ 
++	var mXPBar:UIProgressBar;
++
++	var mPortraitRenderController:MovieClipRenderController;
++
+ 	public function new(dbFacade:DBFacade, changeHeroReleaseCallback:ASFunction, changeStatReleaseCallback:ASFunction, changeShopReleaseCallback:ASFunction,
+ 			battleReleaseCallback:ASFunction, titleText:String) {
+ 		mBattleReleaseCallback = battleReleaseCallback;
+@@ -128,6 +132,7 @@ class UIMapBattlePopup extends DBUIPopup {
+ 		max = gmHero.getExpFromIndex(levelIndex);
+ 		if (currentXp < max) {
+ 			xpBar = new UIProgressBar(mFacade, ASCompat.coerce((mPopup : ASAny).UI_XP.xp_bar, flash.display.MovieClip));
++			mXPBar = xpBar;
+ 			ASCompat.setProperty((mPopup : ASAny).UI_XP.xp_bar_delta, "visible", false);
+ 			TextUtil.setText(ASCompat.coerce((mPopup : ASAny).UI_XP.xp_points, flash.text.TextField), currentXp + "/" + max);
+ 			xpBar.maximum = max;
+@@ -138,6 +143,9 @@ class UIMapBattlePopup extends DBUIPopup {
+ 		}
+ 		TextUtil.setText(ASCompat.coerce((mPopup : ASAny).UI_XP.xp_level, flash.text.TextField), Std.string(level));
+ 		mAssetLoadingComponent.getSwfAsset(DBFacade.buildFullDownloadPath(activeHeroSkin.PortraitName), function(param1:SwfAsset) {
++			if (mActiveHeroPortrait == null || mDBFacade == null) {
++				return;
++			}
+ 			var _loc5_ = param1.getClass(activeHeroSkin.BackgroundClassName);
+ 			var _loc3_ = param1.getClass(activeHeroSkin.PortraitClassName);
+ 			if (_loc5_ == null || _loc3_ == null) {
+@@ -146,9 +154,14 @@ class UIMapBattlePopup extends DBUIPopup {
+ 			var _loc4_ = new MovieClip();
+ 			_loc4_.addChild(ASCompat.coerce(ASCompat.createInstance(_loc5_, []), flash.display.DisplayObject));
+ 			_loc4_.addChild(ASCompat.coerce(ASCompat.createInstance(_loc3_, []), flash.display.DisplayObject));
++			if (mPortraitRenderController != null) {
++				mPortraitRenderController.destroy();
++				mPortraitRenderController = null;
++			}
+ 			var _loc2_ = new MovieClipRenderController(mDBFacade, _loc4_);
++			mPortraitRenderController = _loc2_;
+ 			_loc2_.play();
+-			if (mActiveHeroPortrait.numChildren > 0) {
++			while (mActiveHeroPortrait.numChildren > 0) {
+ 				mActiveHeroPortrait.removeChildAt(0);
+ 			}
+ 			mActiveHeroPortrait.addChildAt(_loc4_, 0);
+@@ -255,7 +268,26 @@ class UIMapBattlePopup extends DBUIPopup {
+ 		super.destroy();
+ 		if (mTeamBonusUI != null) {
+ 			mTeamBonusUI.destroy();
++			mTeamBonusUI = null;
++		}
++		if (mPrivateButton != null) {
++			mPrivateButton.destroy();
++			mPrivateButton = null;
++		}
++		if (mXPBar != null) {
++			mXPBar.destroy();
++			mXPBar = null;
++		}
++		if (mPortraitRenderController != null) {
++			mPortraitRenderController.destroy();
++			mPortraitRenderController = null;
+ 		}
++		mActiveHeroPortrait = null;
++		mCurrentDungeon = null;
++		mBattleReleaseCallback = null;
++		mChangeHeroReleaseCallback = null;
++		mChangeStatReleaseCallback = null;
++		mChangeShopReleaseCallback = null;
+ 		if (mBattleButton != null) {
+ 			mBattleButton.destroy();
+ 			mBattleButton = null;
+diff --git a/src/uI/map/UIMapWorldMap.hx b/src/uI/map/UIMapWorldMap.hx
+index 608ff97..29f9204 100644
+--- a/src/uI/map/UIMapWorldMap.hx
++++ b/src/uI/map/UIMapWorldMap.hx
+@@ -123,6 +123,8 @@ class UIMapWorldMap {
+ 
+ 	var mCameraVelocityY:Float = Math.NaN;
+ 
++	var mInitialized:Bool = false;
++
+ 	var mOldMouseX:Float = Math.NaN;
+ 
+ 	var mOldMouseY:Float = Math.NaN;
+@@ -185,6 +187,8 @@ class UIMapWorldMap {
+ 
+ 	var mTrophyArt:ASDictionary<ASAny, ASAny> = new ASDictionary();
+ 
++	var mNodeRenderControllers:Array<MovieClipRenderController> = [];
++
+ 	public function new(dbFacade:DBFacade, rootMovieClip:MovieClip, townSwfAsset:SwfAsset, townStateMachine:TownStateMachine) {
+ 		mDBFacade = dbFacade;
+ 		mTownStateMachine = townStateMachine;
+@@ -283,8 +287,15 @@ class UIMapWorldMap {
+ 		};
+ 		EventListeners.add(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseDown", onMouseDown);
+ 		mDBFacade.dbAccountInfo.activeAvatarInfo.loadHeroIcon(function(param1:MovieClip) {
++			if (mRootMovieClip == null || !mInitialized || mDBFacade == null) {
++				return;
++			}
++			var avatarSlot:MovieClip = ASCompat.coerce((mRootMovieClip : ASAny).ui_league.ui_avatar, flash.display.MovieClip);
++			while (avatarSlot.numChildren > 0) {
++				avatarSlot.removeChildAt(0);
++			}
+ 			UIObject.scaleToFit(param1, 40);
+-			(mRootMovieClip : ASAny).ui_league.ui_avatar.addChild(param1);
++			avatarSlot.addChild(param1);
+ 		});
+ 		clearMouseEnabledOnWorldmap();
+ 		setupMapNodeButtons();
+@@ -332,6 +343,94 @@ class UIMapWorldMap {
+ 		if (mInfiniteIslandUnlocked) {
+ 			mDBFacade.steamAchievementsHelper.unlockAchievement("UNLOCK_ULTIMATE_RAMPAGE");
+ 		}
++		mInitialized = true;
++	}
++
++	@:isVar public var isInitialized(get, never):Bool;
++
++	public function get_isInitialized():Bool {
++		return mInitialized;
++	}
++
++	public function suspend() {
++		if (!mInitialized) {
++			return;
++		}
++		mDidDrag = false;
++		for (ctrl in mNodeRenderControllers) {
++			if (ctrl != null) {
++				ctrl.stop();
++			}
++		}
++		endEpochCountdown();
++		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseDown", onMouseDown);
++		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseUp", onMouseUp);
++		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseOut", onMouseOut);
++		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseLeave", onMouseOut);
++		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseMove", onDrag);
++		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseOver", onMouseOver);
++		popDragCursor();
++		mDBFacade.mouseCursorManager.popMouseCursor(mMapCursorKey);
++		mMapCursorKey = (0 : UInt);
++		if (mIIBattlePopup != null) {
++			mIIBattlePopup.animatePopupOut();
++		}
++		if (mRegularBattlePopup != null) {
++			mRegularBattlePopup.animatePopupOut();
++		}
++		if (mMouseTask != null) {
++			mMouseTask.destroy();
++			mMouseTask = null;
++		}
++		if (mCameraLerpTask != null) {
++			mCameraLerpTask.destroy();
++			mCameraLerpTask = null;
++		}
++		if (mMapDragTask != null) {
++			mMapDragTask.destroy();
++			mMapDragTask = null;
++		}
++		if (mWorkComponent != null) {
++			mWorkComponent.destroy();
++			mWorkComponent = null;
++		}
++		if (mRenderWorkComponent != null) {
++			mRenderWorkComponent.destroy();
++			mRenderWorkComponent = null;
++		}
++		if (mEventComponent != null) {
++			mEventComponent.removeAllListeners();
++		}
++		clearTooltipLayer();
++	}
++
++	public function resume() {
++		if (!mInitialized) {
++			return;
++		}
++		if (mWorkComponent == null) {
++			mWorkComponent = new LogicalWorkComponent(mDBFacade, "UIMapWorldMap");
++		}
++		if (mRenderWorkComponent == null) {
++			mRenderWorkComponent = new LayerWorkComponent(mDBFacade, "UIMapWorldMap.render");
++		}
++		mHoldUltimateRampagePopup = true;
++		mCameraVelocityX = 0;
++		mCameraVelocityY = 0;
++		mDBFacade.mouseCursorManager.popMouseCursor(mMapCursorKey);
++		mMapCursorKey = mDBFacade.mouseCursorManager.pushMouseCursor("HAND");
++		mDBFacade.playerActivityCount.fetchPublicDungeonActivityLevel();
++		mWorkComponent.doEverySeconds(59, mDBFacade.playerActivityCount.fetchPublicDungeonActivityLevel);
++		mEventComponent.addListener(MatchMaker.EPOCH_ROLL_OVER_EVENT_NAME, epochRollOverHandler);
++		EventListeners.add(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseDown", onMouseDown);
++		setXP(mDBFacade.dbAccountInfo.activeAvatarInfo.experience, mDBFacade.dbAccountInfo.activeAvatarInfo.mAscensionLevel,
++			mDBFacade.dbAccountInfo.activeAvatarInfo.gmHero);
++		if (mReturnToMapNode != null) {
++			moveAvatarToNode(mReturnToMapNode)();
++			mReturnToMapNode = null;
++		}
++		updateCurrentLeague();
++		clampMap();
+ 	}
+ 
+ 	function setupMapNodeLinks() {
+@@ -923,12 +1022,33 @@ class UIMapWorldMap {
+ 	}
+ 
+ 	public function deinit() {
++		mInitialized = false;
+ 		var _loc1_:UIButton;
+ 		var __ax4_iter_535:Array<ASAny>;
+-		mTownStateMachine = null;
+ 		mDidDrag = false;
+ 		mShowedDragMessage = false;
+ 		endEpochCountdown();
++		mEpochCountdownTimer = null;
++		if (mLeftLeagueButton != null) {
++			mLeftLeagueButton.destroy();
++			mLeftLeagueButton = null;
++		}
++		if (mRightLeagueButton != null) {
++			mRightLeagueButton.destroy();
++			mRightLeagueButton = null;
++		}
++		for (ctrl in mNodeRenderControllers) {
++			if (ctrl != null) {
++				ctrl.destroy();
++			}
++		}
++		mNodeRenderControllers.resize(0);
++		if (mRootMovieClip != null && ASCompat.toBool((mRootMovieClip : ASAny).ui_league) && ASCompat.toBool((mRootMovieClip : ASAny).ui_league.ui_avatar)) {
++			var avatarSlot:MovieClip = ASCompat.coerce((mRootMovieClip : ASAny).ui_league.ui_avatar, flash.display.MovieClip);
++			while (avatarSlot.numChildren > 0) {
++				avatarSlot.removeChildAt(0);
++			}
++		}
+ 		if (mXPBar != null) {
+ 			mXPBar.destroy();
+ 			mXPBar = null;
+@@ -958,11 +1078,14 @@ class UIMapWorldMap {
+ 			mReturnToTownButton.destroy();
+ 			mReturnToTownButton = null;
+ 		}
+-		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseUp", onMouseUp);
+-		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseOut", onMouseOut);
+-		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseLeave", onMouseOut);
+-		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseMove", onDrag);
+-		EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseOver", onMouseOver);
++		if (mRootMovieClip != null && ASCompat.toBool((mRootMovieClip : ASAny).worldmap)) {
++			EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseDown", onMouseDown);
++			EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseUp", onMouseUp);
++			EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseOut", onMouseOut);
++			EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseLeave", onMouseOut);
++			EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseMove", onDrag);
++			EventListeners.remove(ASCompat.coerce((mRootMovieClip : ASAny).worldmap, flash.events.IEventDispatcher), "mouseOver", onMouseOver);
++		}
+ 		popDragCursor();
+ 		mDBFacade.mouseCursorManager.popMouseCursor(mMapCursorKey);
+ 		mMapCursorKey = (0 : UInt);
+@@ -1016,6 +1139,31 @@ class UIMapWorldMap {
+ 		clearTooltipLayer();
+ 	}
+ 
++	public function destroy() {
++		deinit();
++		if (mEventComponent != null) {
++			mEventComponent.destroy();
++			mEventComponent = null;
++		}
++		if (mAssetLoadingComponent != null) {
++			mAssetLoadingComponent.destroy();
++			mAssetLoadingComponent = null;
++		}
++		if (mSceneGraphComponent != null) {
++			mSceneGraphComponent.destroy();
++			mSceneGraphComponent = null;
++		}
++		if (mTrophyArt != null) {
++			mTrophyArt = null;
++		}
++		mNodeRenderControllers = null;
++		mTownStateMachine = null;
++		mReturnToTownCallback = null;
++		mRootMovieClip = null;
++		mTownSwfAsset = null;
++		mDBFacade = null;
++	}
++
+ 	function clearTooltipLayer() {
+ 		var tooltipLayer:flash.display.DisplayObjectContainer;
+ 		if (mDBFacade == null || mDBFacade.sceneGraphManager == null) {
+@@ -1694,6 +1842,7 @@ class UIMapWorldMap {
+ 					if ((_loc10_ : ASAny).unlocked.visible == true) {
+ 						_loc9_ = ASCompat.coerce((_loc10_ : ASAny).unlocked, flash.display.MovieClip);
+ 						_loc4_ = new MovieClipRenderController(mDBFacade, _loc9_);
++						mNodeRenderControllers.push(_loc4_);
+ 						_loc4_.play((0 : UInt), true);
+ 					} else if ((_loc10_ : ASAny).defeated.visible == true) {
+ 						_loc9_ = ASCompat.coerce((_loc10_ : ASAny).defeated, flash.display.MovieClip);
+@@ -1715,6 +1864,7 @@ class UIMapWorldMap {
+ 								if (_loc14_ != null) {
+ 									_loc14_.visible = true;
+ 									_loc4_ = new MovieClipRenderController(mDBFacade, _loc14_);
++									mNodeRenderControllers.push(_loc4_);
+ 									if (_loc9_ == (_loc10_ : ASAny).unlocked) {
+ 										_loc4_.play((0 : UInt), false);
+ 									} else {

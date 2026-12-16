@@ -1,0 +1,14 @@
+diff --git a/compat/ASCompat.hx b/compat/ASCompat.hx
+index 15449cc..4f07f2a 100644
+--- a/compat/ASCompat.hx
++++ b/compat/ASCompat.hx
+@@ -37,7 +37,9 @@ class ASCompat {
+ 
+ 	public static inline function checkNullIteratee<T>(v:Null<T>, ?pos:haxe.PosInfos):Bool {
+ 		if (v == null) {
++			#if ax4_debug_null_iteratee
+ 			reportNullIteratee(pos);
++			#end
+ 			return false;
+ 		}
+ 		return true;
