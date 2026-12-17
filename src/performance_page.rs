@@ -113,6 +113,23 @@ pub fn register(ui: &AppWindow, config: &Rc<RefCell<LauncherConfig>>, on_changed
     let ui_weak = ui.as_weak();
     let cfg = Rc::clone(config);
     let notify = Rc::clone(&on_changed);
+    ui.on_perf_set_extra_flags(move |lighter_ultimates, perf_telemetry, high_priority| {
+        {
+            let mut config = cfg.borrow_mut();
+            config.performance.lighter_ultimates = lighter_ultimates;
+            config.performance.perf_telemetry = perf_telemetry;
+            config.performance.high_priority = high_priority;
+            let _ = config.save();
+        }
+        if let Some(ui) = ui_weak.upgrade() {
+            refresh(&ui, &cfg.borrow());
+        }
+        notify();
+    });
+
+    let ui_weak = ui.as_weak();
+    let cfg = Rc::clone(config);
+    let notify = Rc::clone(&on_changed);
     ui.on_perf_set_render_threads(move |threads| {
         {
             let mut config = cfg.borrow_mut();
@@ -209,6 +226,9 @@ pub fn refresh(ui: &AppWindow, config: &LauncherConfig) {
     ui.set_perf_light_input(perf.light_input);
     ui.set_perf_gc_tune(perf.gc_tune);
     ui.set_perf_hide_other_damage(perf.hide_other_damage);
+    ui.set_perf_lighter_ultimates(perf.lighter_ultimates);
+    ui.set_perf_telemetry(perf.perf_telemetry);
+    ui.set_perf_high_priority(perf.high_priority);
     ui.set_perf_render_threads(perf.render_threads);
     ui.set_perf_custom_binary(perf.custom_binary_path.clone().into());
 
@@ -255,6 +275,12 @@ fn format_summary(perf: &PerformanceProfile) -> String {
     }
     if perf.hide_other_damage {
         parts.push("Hide Other Damage".to_string());
+    }
+    if perf.lighter_ultimates {
+        parts.push("Lighter Ultimates".to_string());
+    }
+    if perf.high_priority {
+        parts.push("High Priority".to_string());
     }
     if perf.gc_tune {
         parts.push("GC Tuning".to_string());

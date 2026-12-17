@@ -849,6 +849,36 @@ pub fn clear_last_run(install_dir: &Path) {
     let _ = fs::remove_file(paths::mods_dir(install_dir).join("last-run.json"));
 }
 
+pub const BLOCKED_GAME_BOOSTER_ID: &str = "game_booster";
+
+/// Returns true when the deprecated/conflicting `game_booster` mod is present in `<install_dir>/mods/`.
+pub fn has_game_booster(install_dir: &Path) -> bool {
+    let mods_dir = paths::mods_dir(install_dir);
+    if mods_dir.join(BLOCKED_GAME_BOOSTER_ID).is_dir() {
+        return true;
+    }
+    Library::new(install_dir)
+        .scan()
+        .is_ok_and(|mods| mods.iter().any(|m| m.id.eq_ignore_ascii_case(BLOCKED_GAME_BOOSTER_ID)))
+}
+
+/// Removes `game_booster` from `<install_dir>/mods/` and cleans `enabled.json` / launcher mod state.
+pub fn uninstall_game_booster(install_dir: &Path) -> Result<(), String> {
+    let lib = Library::new(install_dir);
+    if let Err(err) = lib.uninstall(BLOCKED_GAME_BOOSTER_ID) {
+        let fallback_dir = paths::mods_dir(install_dir).join(BLOCKED_GAME_BOOSTER_ID);
+        if fallback_dir.exists() {
+            fs::remove_dir_all(&fallback_dir).map_err(|e| {
+                format!("Could not remove {}: {e}", fallback_dir.display())
+            })?;
+        } else if !err.contains("is not installed") {
+            return Err(err);
+        }
+    }
+    let _ = lib.prune_enabled();
+    Ok(())
+}
+
 fn read_mod(folder: &Path) -> Option<InstalledMod> {
     let text = fs::read_to_string(folder.join("mod.json")).ok()?;
     let fields: Map<String, Value> = serde_json::from_str(&text).ok()?;
@@ -1434,5 +1464,28 @@ mod tests {
         let mut args = vec!["--mods-dir=/dev/mods".to_string()];
         add_mods_dir(install.path(), &mut args);
         assert_eq!(args, ["--mods-dir=/dev/mods"]);
+    }
+
+    #[test]
+    fn detects_and_uninstalls_blocked_game_booster_mod() {
+        let install = tempfile::tempdir().unwrap();
+        assert!(!has_game_booster(install.path()));
+
+        let gb_dir = paths::mods_dir(install.path()).join("game_booster");
+        fs::create_dir_all(&gb_dir).unwrap();
+        fs::write(
+            gb_dir.join("mod.json"),
+            r#"{"id":"game_booster","name":"Game Booster","version":"0.9.38","entry":"Main"}"#,
+        )
+        .unwrap();
+        let library = Library::new(install.path());
+        library
+            .write_enabled(&["game_booster".to_string(), "gate_compass".to_string()])
+            .unwrap();
+
+        assert!(has_game_booster(install.path()));
+        uninstall_game_booster(install.path()).unwrap();
+        assert!(!has_game_booster(install.path()));
+        assert!(!gb_dir.exists());
     }
 }

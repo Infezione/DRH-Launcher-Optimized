@@ -90,6 +90,15 @@ impl PerformancePreset {
             Self::HighQuality => "High Quality",
         }
     }
+
+    pub fn cli_slug(self) -> &'static str {
+        match self {
+            Self::Custom => "Custom",
+            Self::UltraLow => "UltraLow",
+            Self::Balanced => "Balanced",
+            Self::HighQuality => "HighQuality",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -171,6 +180,15 @@ pub struct PerformanceProfile {
     /// Internal Stage3D backbuffer scale percentage: 100 (Native), 85, or 75.
     #[serde(default = "default_render_scale")]
     pub render_scale: u8,
+    /// Removes decorative full-screen effect steps from hero ultimates (TM_DBUSTER_*).
+    #[serde(default)]
+    pub lighter_ultimates: bool,
+    /// Enables lightweight built-in engine frame-time telemetry for Session Analyzer.
+    #[serde(default = "default_true")]
+    pub perf_telemetry: bool,
+    /// Launches DRH with Windows ABOVE_NORMAL_PRIORITY_CLASS to reduce background interference.
+    #[serde(default)]
+    pub high_priority: bool,
 }
 
 fn default_true() -> bool {
@@ -197,6 +215,9 @@ impl Default for PerformanceProfile {
             gc_tune: true,
             hide_other_damage: false,
             render_scale: default_render_scale(),
+            lighter_ultimates: false,
+            perf_telemetry: true,
+            high_priority: false,
         }
     }
 }
@@ -243,6 +264,7 @@ impl PerformanceProfile {
                 self.crowd_boost = true;
                 self.floater_cap = true;
                 self.hide_other_damage = true;
+                self.lighter_ultimates = true;
             }
             PerformancePreset::Balanced => {
                 self.texture_quality = TextureQuality::High;
@@ -255,6 +277,7 @@ impl PerformanceProfile {
                 self.crowd_boost = false;
                 self.floater_cap = true;
                 self.hide_other_damage = false;
+                self.lighter_ultimates = false;
             }
             PerformancePreset::HighQuality => {
                 self.texture_quality = TextureQuality::High;
@@ -267,6 +290,7 @@ impl PerformanceProfile {
                 self.crowd_boost = false;
                 self.floater_cap = false;
                 self.hide_other_damage = false;
+                self.lighter_ultimates = false;
             }
             PerformancePreset::Custom => {}
         }
@@ -347,11 +371,36 @@ impl PerformanceProfile {
             (self.light_input, "--light-input"),
             (self.gc_tune, "--gc-tune"),
             (self.hide_other_damage, "--hide-other-damage"),
+            (self.lighter_ultimates, "--lighter-ultimates"),
+            (self.perf_telemetry, "--perf-log"),
+            (self.high_priority, "--high-priority"),
         ] {
             if enabled {
                 remove_controlled_argument(args, flag);
                 args.push(flag.to_string());
             }
+        }
+        let has_any = self.preset != PerformancePreset::Custom
+            || self.texture_quality != TextureQuality::High
+            || self.no_filters
+            || self.low_vfx
+            || self.freeze_bg_anims
+            || self.no_prop_shadows
+            || self.fast_revive_tint
+            || self.render_threads >= 0
+            || self.crowd_boost
+            || self.floater_cap
+            || self.quiet_logs
+            || self.light_input
+            || self.gc_tune
+            || self.hide_other_damage
+            || self.render_scale != 100
+            || self.lighter_ultimates
+            || self.perf_telemetry
+            || self.high_priority;
+        if has_any {
+            remove_controlled_argument(args, "--preset");
+            args.push(format!("--preset={}", self.preset.cli_slug()));
         }
         if self.render_scale == 85 {
             remove_controlled_argument(args, "--render-scale");
@@ -629,6 +678,7 @@ mod tests {
         config.performance.quiet_logs = false;
         config.performance.light_input = false;
         config.performance.gc_tune = false;
+        config.performance.perf_telemetry = false;
         config
     }
 
@@ -921,5 +971,14 @@ mod tests {
                 .effective_game_args(None)
                 .contains(&"--render-scale=0.75".to_string())
         );
+
+        config.performance.perf_telemetry = true;
+        config.performance.high_priority = true;
+        config.performance.apply_preset(PerformancePreset::UltraLow);
+        let args = config.effective_game_args(None);
+        assert!(args.contains(&"--lighter-ultimates".to_string()));
+        assert!(args.contains(&"--perf-log".to_string()));
+        assert!(args.contains(&"--high-priority".to_string()));
+        assert!(args.iter().any(|a| a == "--preset=UltraLow"));
     }
 }

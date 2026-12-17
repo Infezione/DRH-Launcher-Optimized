@@ -242,6 +242,12 @@ impl ModsPage {
         self.0.disclose_then(then);
     }
 
+    pub(crate) fn refresh_after_external_change(&self) {
+        let view = self.0.view();
+        view.rescan();
+        view.render();
+    }
+
     /// A game was just started: with the launcher's mods folder, the page
     /// follows it until it exits, reading its report.
     pub(crate) fn game_launched(&self, with_mods: bool) {
@@ -1467,6 +1473,7 @@ impl View {
 
         if let Some(dir) = &self.install_dir {
             remember(&mut page, dir);
+            ui.set_game_booster_detected(crate::mods::library::has_game_booster(dir));
             // Only while the page is open: a catalog never listed starts from
             // what it holds when the player first opens it, not from what the
             // index held when the launcher fetched it for the badge.

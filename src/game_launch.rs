@@ -201,6 +201,12 @@ pub fn launch_game_with_options(
         .install_dir
         .as_deref()
         .ok_or_else(|| "No install directory selected.".to_string())?;
+    if library::has_game_booster(install_dir) {
+        return Err(
+            "Mod incompatibile rilevata: disinstalla \"game_booster\" prima di avviare il gioco. Le ottimizzazioni e la telemetria FPS sono ora integrate nel launcher."
+                .to_string(),
+        );
+    }
     let game_dir = paths::game_dir(install_dir);
     let custom = config.performance.custom_binary_path.trim();
     if !custom.is_empty() {
@@ -250,6 +256,7 @@ pub fn launch_game_with_options(
     // After the launcher's own: what the player sets wins.
     command.envs(pre_launch.env.iter().map(|(name, value)| (name, value)));
     configure_game_process_group(&mut command);
+    configure_game_process_priority(&mut command, config.performance.high_priority);
     command.stdout(Stdio::from(log_file));
     command.stderr(Stdio::from(stderr_file));
     let child = command.spawn().map_err(|error| {
@@ -283,6 +290,17 @@ fn configure_game_process_group(command: &mut Command) {
 
 #[cfg(not(unix))]
 fn configure_game_process_group(_command: &mut Command) {}
+
+#[cfg(target_os = "windows")]
+fn configure_game_process_priority(command: &mut Command, high_priority: bool) {
+    if high_priority {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn configure_game_process_priority(_command: &mut Command, _high_priority: bool) {}
 
 fn configure_game_process_environment(command: &mut Command, launch_executable: &Path) {
     if !cfg!(target_os = "linux") {
@@ -376,6 +394,12 @@ pub fn launch_command_summary_with_options(
         .install_dir
         .as_deref()
         .ok_or_else(|| "No install directory selected.".to_string())?;
+    if library::has_game_booster(install_dir) {
+        return Err(
+            "Mod incompatibile rilevata: disinstalla \"game_booster\" prima di avviare il gioco. Le ottimizzazioni e la telemetria FPS sono ora integrate nel launcher."
+                .to_string(),
+        );
+    }
     let game_dir = paths::game_dir(install_dir);
     let (executable, _) = effective_executable_and_dir(config, &game_dir)?;
     let launch_executable = resolve_launch_executable(&executable)?;
@@ -1330,5 +1354,25 @@ mod tests {
         fs::create_dir_all(custom_bin_dir.join("Resources")).unwrap();
         let (_, work_dir_with_res) = effective_executable_and_dir(&config, &game_dir).unwrap();
         assert_eq!(work_dir_with_res, custom_bin_dir);
+    }
+
+    #[test]
+    fn launch_blocks_when_game_booster_mod_is_installed() {
+        let root = tempdir().unwrap();
+        let gb_dir = paths::mods_dir(root.path()).join("game_booster");
+        fs::create_dir_all(&gb_dir).unwrap();
+        fs::write(
+            gb_dir.join("mod.json"),
+            r#"{"id":"game_booster","name":"Game Booster","version":"0.9.38","entry":"Main"}"#,
+        )
+        .unwrap();
+
+        let mut config = LauncherConfig::default();
+        config.install_dir = Some(root.path().to_path_buf());
+
+        let err = launch_game_with_options(&config, None, Some("V21"))
+            .err()
+            .expect("launch should be blocked when game_booster is present");
+        assert!(err.contains("game_booster"));
     }
 }

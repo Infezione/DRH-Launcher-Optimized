@@ -229,6 +229,7 @@ fn apply_state(ui: &AppWindow, state: &mut AnalyzerState) {
     ui.set_analyzer_old_title(cmp.old.title.into());
     ui.set_analyzer_old_duration(cmp.old.duration.into());
     ui.set_analyzer_old_dungeons(cmp.old.dungeons.into());
+    ui.set_analyzer_old_settings(cmp.old.settings.into());
     ui.set_analyzer_old_avg_fps(cmp.old.avg_fps.into());
     ui.set_analyzer_old_low1_fps(cmp.old.low1_fps.into());
     ui.set_analyzer_old_worst_ms(cmp.old.worst_ms.into());
@@ -243,6 +244,7 @@ fn apply_state(ui: &AppWindow, state: &mut AnalyzerState) {
     ui.set_analyzer_new_title(cmp.new.title.into());
     ui.set_analyzer_new_duration(cmp.new.duration.into());
     ui.set_analyzer_new_dungeons(cmp.new.dungeons.into());
+    ui.set_analyzer_new_settings(cmp.new.settings.into());
     ui.set_analyzer_new_avg_fps(cmp.new.avg_fps.into());
     ui.set_analyzer_new_low1_fps(cmp.new.low1_fps.into());
     ui.set_analyzer_new_worst_ms(cmp.new.worst_ms.into());
@@ -291,6 +293,7 @@ fn apply_rows(ui: &AppWindow, state: &AnalyzerState) {
             }
             entry.dungeons_search.to_ascii_lowercase().contains(&query)
                 || entry.dungeons_compact.to_ascii_lowercase().contains(&query)
+                || entry.settings.to_ascii_lowercase().contains(&query)
                 || entry.local_time.to_ascii_lowercase().contains(&query)
                 || entry.title.to_ascii_lowercase().contains(&query)
         })
@@ -300,6 +303,7 @@ fn apply_rows(ui: &AppWindow, state: &AnalyzerState) {
             dungeons: entry.dungeons_compact.clone().into(),
             duration: entry.duration_short.clone().into(),
             avg_fps: entry.avg_fps_short.clone().into(),
+            settings: entry.settings.clone().into(),
             health_level: entry.health_level,
             has_telemetry: entry.has_telemetry,
             is_old: entry.id == state.old_id,

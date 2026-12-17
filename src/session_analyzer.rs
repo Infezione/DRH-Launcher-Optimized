@@ -17,6 +17,8 @@ pub struct PerfSample {
     pub hitches_small: u32,
     pub heap_mb: u32,
     pub family: Option<String>,
+    pub upload_ms: u32,
+    pub gc_ms: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -24,6 +26,7 @@ pub struct SessionSummary {
     pub title: String,
     pub duration_label: String,
     pub dungeons: String,
+    pub settings: String,
     pub dungeon_families: Vec<String>,
     pub samples: usize,
     pub dungeon_samples: usize,
@@ -45,6 +48,7 @@ pub struct SessionColumn {
     pub title: String,
     pub duration: String,
     pub dungeons: String,
+    pub settings: String,
     pub avg_fps: String,
     pub low1_fps: String,
     pub worst_ms: String,
@@ -84,6 +88,7 @@ pub struct SessionCatalogEntry {
     pub duration_short: String,
     pub dungeons_compact: String,
     pub dungeons_search: String,
+    pub settings: String,
     pub dungeon_families: Vec<String>,
     pub avg_fps_short: String,
     pub has_telemetry: bool,
@@ -368,6 +373,7 @@ fn aggregate_entry_summary(
         title: entry.local_time.clone(),
         duration_label,
         dungeons,
+        settings: entry.settings.clone(),
         dungeon_families: stats.families.clone(),
         samples: stats.samples,
         dungeon_samples: stats.dungeon_samples,
@@ -394,6 +400,7 @@ fn build_catalog_entry(
     match game_logs::read(&entry.path) {
         Ok(text) => {
             let samples = parse_perf_samples(&text, dungeon_names);
+            let settings = parse_session_settings(&text);
             let (mod_total_ms, mod_top_summary) = parse_mod_perf_stats(&text);
             let (health, health_level) = analyze_health(&text);
 
@@ -440,6 +447,7 @@ fn build_catalog_entry(
                 duration_short,
                 dungeons_compact,
                 dungeons_search,
+                settings,
                 dungeon_families,
                 avg_fps_short,
                 has_telemetry,
@@ -458,6 +466,7 @@ fn build_catalog_entry(
             duration_short: "Err".to_string(),
             dungeons_compact: "Unreadable log".to_string(),
             dungeons_search: String::new(),
+            settings: "Standard / Default".to_string(),
             dungeon_families: Vec::new(),
             avg_fps_short: "—".to_string(),
             has_telemetry: false,
@@ -501,6 +510,7 @@ fn empty_column(title: &str, health: &str, health_level: i32) -> SessionColumn {
         title: title.to_string(),
         duration: "No telemetry".to_string(),
         dungeons: "—".to_string(),
+        settings: "—".to_string(),
         avg_fps: "—".to_string(),
         low1_fps: "—".to_string(),
         worst_ms: "—".to_string(),
@@ -527,6 +537,7 @@ fn summary_to_column(summary: &SessionSummary) -> SessionColumn {
             title: summary.title.clone(),
             duration: summary.duration_label.clone(),
             dungeons: summary.dungeons.clone(),
+            settings: summary.settings.clone(),
             avg_fps: "—".to_string(),
             low1_fps: "—".to_string(),
             worst_ms: "—".to_string(),
@@ -545,6 +556,7 @@ fn summary_to_column(summary: &SessionSummary) -> SessionColumn {
         title: summary.title.clone(),
         duration: summary.duration_label.clone(),
         dungeons: summary.dungeons.clone(),
+        settings: summary.settings.clone(),
         avg_fps: format!("{:.1} FPS", summary.avg_fps),
         low1_fps: format!("{:.1} FPS", summary.low1_fps),
         worst_ms: format!("{:.0} ms ({} peak)", summary.worst_avg_ms, summary.worst_peak_ms),
@@ -639,6 +651,7 @@ fn build_markdown_report(
     let mut lines = vec![
         format!("**DRH Session Comparison: {} vs {}**", old.title, new.title),
         format!("- Maps: **{}** -> **{}**", old.dungeons, new.dungeons),
+        format!("- Settings: `{}` -> `{}`", old.settings, new.settings),
     ];
     if different_maps {
         lines.push("- _Note: different dungeons compared._".to_string());
@@ -783,7 +796,7 @@ fn format_lower_better_delta(
 fn parse_perf_samples(text: &str, dungeon_names: &HashMap<String, String>) -> Vec<PerfSample> {
     let mut out = Vec::new();
     for line in text.lines() {
-        if !line.contains("mod game_booster: perf:") {
+        if !line.contains("engine_perf:") && !line.contains("mod game_booster: perf:") {
             continue;
         }
         let Some(avg_fps) = extract_number_before(line, " fps avg") else {
@@ -804,6 +817,12 @@ fn parse_perf_samples(text: &str, dungeon_names: &HashMap<String, String>) -> Ve
         let heap_mb = extract_number_before(line, " MB heap")
             .map(|value| value.round().max(0.0) as u32)
             .unwrap_or(0);
+        let upload_ms = extract_number_between(line, "upload ", " ms")
+            .map(|value| value.round().max(0.0) as u32)
+            .unwrap_or(0);
+        let gc_ms = extract_number_between(line, "gc ", " ms")
+            .map(|value| value.round().max(0.0) as u32)
+            .unwrap_or(0);
         let family = extract_zone_token(line).and_then(|raw| {
             if raw == "TOWN" || raw == "TOWN_SCREEN" || raw == "UNKNOWN" {
                 None
@@ -819,9 +838,184 @@ fn parse_perf_samples(text: &str, dungeon_names: &HashMap<String, String>) -> Ve
             hitches_small,
             heap_mb,
             family,
+            upload_ms,
+            gc_ms,
         });
     }
     out
+}
+
+/// Summarizes launcher/engine performance settings for a session from its log header or `PerfOptions active:` line.
+/// Deliberately excludes mod lists.
+pub fn parse_session_settings(text: &str) -> String {
+    let perf_line = text
+        .lines()
+        .find_map(|line| line.split("PerfOptions active:").nth(1))
+        .map(str::trim);
+    let command_line = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Command:"))
+        .map(str::trim);
+
+    let mut preset = String::new();
+    let mut tex_quality = String::new();
+    let mut render_scale = String::new();
+    let mut threads = String::new();
+    let mut flags: Vec<&'static str> = Vec::new();
+    let mut push_flag = |flag: &'static str| {
+        if !flags.contains(&flag) {
+            flags.push(flag);
+        }
+    };
+
+    if let Some(perf) = perf_line {
+        for part in perf.split(',') {
+            let Some((k, v)) = part.trim().split_once('=') else {
+                continue;
+            };
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "preset" if !val.is_empty() => {
+                    preset = normalize_preset_name(val);
+                }
+                "textureQuality" => match val.to_ascii_lowercase().as_str() {
+                    "medium" => tex_quality = "Tex 2K".to_string(),
+                    "low" => tex_quality = "Tex 1K".to_string(),
+                    "high" => tex_quality = "Tex 4K".to_string(),
+                    _ => {}
+                },
+                "renderScale" => {
+                    if let Ok(scale) = val.parse::<f64>()
+                        && scale < 0.99
+                    {
+                        render_scale = format!("Scale {}%", (scale * 100.0).round() as u32);
+                    }
+                }
+                "renderThreads" => {
+                    if let Ok(t) = val.parse::<i32>() {
+                        threads = if t < 0 {
+                            "Threads Auto".to_string()
+                        } else if t == 0 {
+                            "0T (Main)".to_string()
+                        } else {
+                            format!("{t}T")
+                        };
+                    }
+                }
+                "noFilters" if val == "true" => push_flag("NoFilters"),
+                "lowVfx" if val == "true" => push_flag("LowVFX"),
+                "lighterUltimates" if val == "true" => push_flag("LighterUlt"),
+                "freezeBgAnims" if val == "true" => push_flag("FreezeBG"),
+                "noPropShadows" if val == "true" => push_flag("NoShadows"),
+                "fastReviveTint" if val == "true" => push_flag("FastRevive"),
+                "crowdBoost" if val == "true" => push_flag("CrowdBoost"),
+                "floaterCap" if val == "true" => push_flag("FloaterCap"),
+                "hideOtherDamage" if val == "true" => push_flag("HideOtherDmg"),
+                "lightInput" if val == "true" => push_flag("LightInput"),
+                "gcTune" if val == "true" => push_flag("GCTune"),
+                "highPriority" if val == "true" => push_flag("HighPrio"),
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(cmd) = command_line {
+        let tokens: Vec<&str> = cmd.split_whitespace().collect();
+        let mut i = 0;
+        while i < tokens.len() {
+            let tok = tokens[i];
+            if preset.is_empty()
+                && let Some(val) = tok.strip_prefix("--preset=")
+            {
+                preset = normalize_preset_name(val);
+            } else if tex_quality.is_empty()
+                && let Some(val) = tok.strip_prefix("--texture-quality=")
+            {
+                match val.to_ascii_lowercase().as_str() {
+                    "medium" => tex_quality = "Tex 2K".to_string(),
+                    "low" => tex_quality = "Tex 1K".to_string(),
+                    "high" => tex_quality = "Tex 4K".to_string(),
+                    _ => {}
+                }
+            } else if render_scale.is_empty()
+                && let Some(val) = tok.strip_prefix("--render-scale=")
+                && let Ok(scale) = val.parse::<f64>()
+                && scale < 0.99
+            {
+                render_scale = format!("Scale {}%", (scale * 100.0).round() as u32);
+            } else if threads.is_empty()
+                && tok == "--render-threads"
+                && i + 1 < tokens.len()
+                && let Ok(t) = tokens[i + 1].parse::<i32>()
+            {
+                threads = if t == 0 {
+                    "0T (Main)".to_string()
+                } else {
+                    format!("{t}T")
+                };
+                i += 1;
+            } else if threads.is_empty()
+                && let Some(val) = tok.strip_prefix("--render-threads=")
+                && let Ok(t) = val.parse::<i32>()
+            {
+                threads = if t == 0 {
+                    "0T (Main)".to_string()
+                } else {
+                    format!("{t}T")
+                };
+            } else {
+                match tok {
+                    "--no-filters" => push_flag("NoFilters"),
+                    "--low-vfx" => push_flag("LowVFX"),
+                    "--lighter-ultimates" => push_flag("LighterUlt"),
+                    "--freeze-bg-anims" => push_flag("FreezeBG"),
+                    "--no-prop-shadows" => push_flag("NoShadows"),
+                    "--fast-revive-tint" => push_flag("FastRevive"),
+                    "--crowd-boost" => push_flag("CrowdBoost"),
+                    "--floater-cap" => push_flag("FloaterCap"),
+                    "--hide-other-damage" => push_flag("HideOtherDmg"),
+                    "--light-input" => push_flag("LightInput"),
+                    "--gc-tune" => push_flag("GCTune"),
+                    "--high-priority" => push_flag("HighPrio"),
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if !preset.is_empty() {
+        parts.push(preset);
+    }
+    if !tex_quality.is_empty() {
+        parts.push(tex_quality);
+    }
+    if !render_scale.is_empty() {
+        parts.push(render_scale);
+    }
+    if !threads.is_empty() {
+        parts.push(threads);
+    }
+    for flag in flags {
+        parts.push(flag.to_string());
+    }
+    if parts.is_empty() {
+        "Standard / Default".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn normalize_preset_name(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().replace(['_', ' '], "").as_str() {
+        "ultralow" => "Ultra Low".to_string(),
+        "balanced" => "Balanced".to_string(),
+        "highquality" => "High Quality".to_string(),
+        "custom" => "Custom".to_string(),
+        _ => raw.trim().to_string(),
+    }
 }
 
 fn parse_mod_perf_stats(text: &str) -> (f64, String) {
@@ -893,6 +1087,8 @@ fn extract_zone_token(line: &str) -> Option<String> {
         || tail.contains("hitches")
         || tail.contains("worst")
         || tail.contains("fps")
+        || tail.starts_with("upload ")
+        || tail.starts_with("gc ")
         || tail.contains(')')
     {
         return None;
@@ -1178,6 +1374,7 @@ mod tests {
         names: &HashMap<String, String>,
     ) -> SessionCatalogEntry {
         let samples = parse_perf_samples(log, names);
+        let settings = parse_session_settings(log);
         let (mod_total_ms, mod_top_summary) = parse_mod_perf_stats(log);
         let (health, health_level) = analyze_health(log);
         let mut dungeon_families = Vec::new();
@@ -1195,6 +1392,7 @@ mod tests {
             duration_short: format!("{} min", samples.len()),
             dungeons_compact: format_dungeon_summary(&dungeon_families, 3),
             dungeons_search: dungeon_families.join(", "),
+            settings,
             dungeon_families,
             avg_fps_short: "300 FPS".to_string(),
             has_telemetry: !samples.is_empty(),
@@ -1299,5 +1497,37 @@ Result: Exited with status: exit code: 0xcfffffff
         assert_eq!(cmp.verdict_state, 1);
         assert_eq!(cmp.new.mod_total, "0.40 ms/f");
         assert!(cmp.new.mod_breakdown.contains("weapon_rater 0.25 ms"));
+    }
+
+    #[test]
+    fn parses_native_engine_perf_and_settings_without_listing_mods() {
+        let mut names = HashMap::new();
+        names.insert("CATACOMBS_1".to_string(), "Dark Barrows 1-1".to_string());
+
+        let log = "\
+Command: \"Dungeon Rampage Haxe.exe\" --mods-dir mods --preset=Ultra Low --no-filters --lighter-ultimates --high-priority
+[INFO] [t0] PerfOptions active: textureQuality=medium, noFilters=true, lowVfx=true, freezeBgAnims=false, noPropShadows=false, fastReviveTint=true, renderThreads=-1, crowdBoost=true, floaterCap=true, quietLogs=true, lightInput=true, gcTune=true, hideOtherDamage=false, renderScale=0.85, preset=Ultra Low, lighterUltimates=true, perfLog=true, highPriority=true
+[INFO] [t1] engine_perf: 60 s, cpu 135% of a core, main loop 39% busy, 295.4 fps avg, 1% low 142.2 fps, worst 38 ms, 0 hitches >50 ms, 3 small hitches 20-50 ms, 710 MB heap, loading 2 s (0 long frames), upload 4 ms, gc 0 ms, CATACOMBS_1 1
+[INFO] [t2] mod gate_compass: active
+[INFO] [t2] mod weapon_rater: active
+";
+
+        let samples = parse_perf_samples(log, &names);
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].avg_fps, 295.4);
+        assert_eq!(samples[0].low1_fps, 142.2);
+        assert_eq!(samples[0].worst_ms, 38);
+        assert_eq!(samples[0].heap_mb, 710);
+        assert_eq!(samples[0].upload_ms, 4);
+        assert_eq!(samples[0].family.as_deref(), Some("Dark Barrows"));
+
+        let settings = parse_session_settings(log);
+        assert!(settings.contains("Ultra Low"));
+        assert!(settings.contains("Tex 2K"));
+        assert!(settings.contains("Scale 85%"));
+        assert!(settings.contains("LighterUlt"));
+        assert!(settings.contains("HighPrio"));
+        assert!(!settings.contains("gate_compass"));
+        assert!(!settings.contains("weapon_rater"));
     }
 }

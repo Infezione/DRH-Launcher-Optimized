@@ -281,6 +281,37 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
         .enabled()
         .len();
     ui.set_mods_enabled_count(enabled_count as i32);
+    ui.set_game_booster_detected(mods::library::has_game_booster(
+        &config.borrow().effective_install_dir(),
+    ));
+    {
+        let ui_weak = ui.as_weak();
+        let cfg = Rc::clone(&config);
+        let mods_page_for_gb = Rc::clone(&mods_page);
+        ui.on_uninstall_game_booster(move || {
+            let install_dir = cfg.borrow().effective_install_dir();
+            match mods::library::uninstall_game_booster(&install_dir) {
+                Ok(()) => {
+                    mods_page_for_gb.refresh_after_external_change();
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_game_booster_detected(false);
+                        refresh_home_state(
+                            &ui,
+                            &cfg.borrow(),
+                            HomeMessage::notice(
+                                "Game Booster disinstallata: ora puoi avviare il gioco.",
+                            ),
+                        );
+                    }
+                }
+                Err(error) => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        refresh_home_state(&ui, &cfg.borrow(), HomeMessage::error(&error));
+                    }
+                }
+            }
+        });
+    }
     {
         let ui_weak = ui.as_weak();
         let cfg = Rc::clone(&config);
@@ -404,6 +435,16 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
                 InstallState::Installed | InstallState::LaunchableButMaybeOutdated
             ) && !update_available
             {
+                if mods::library::has_game_booster(&install_dir) {
+                    refresh_home_state(
+                        &ui,
+                        &config,
+                        HomeMessage::error(
+                            "Disinstalla la mod game_booster prima di avviare il gioco.",
+                        ),
+                    );
+                    return;
+                }
                 let config = config.clone();
                 let installed_launch_options = load_installed_launch_options(&config);
                 if !config.mods_disclosure_confirmed

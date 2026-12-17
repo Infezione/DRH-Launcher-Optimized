@@ -75,6 +75,16 @@
 
     <!-- PAGE 0: HOME -->
     <section class="page active" data-page="0" id="page-0">
+      <div class="error-banner hidden" id="homeGameBoosterBanner">
+        <div class="error-banner-body">
+          <span class="error-icon">⚠</span>
+          <span><strong>Mod incompatibile rilevata: Game Booster.</strong> Disinstalla <code>game_booster</code> prima di avviare il gioco (le ottimizzazioni e la telemetria FPS sono integrate nel launcher; altrimenti il gioco non si avvierà).</span>
+        </div>
+        <div class="error-banner-actions">
+          <button class="btn btn-warm btn-sm" id="homeUninstallGameBoosterBtn">Disinstalla game_booster</button>
+        </div>
+      </div>
+
       <div class="hero-card glass-panel">
         <div class="hero-left">
           <div class="hero-badges">
@@ -252,6 +262,18 @@
             <div><div class="toggle-title">Garbage Collector Tuning <code>--gc-tune</code></div><div class="toggle-desc">Gives memory collector extra headroom and cleans up between rooms.</div></div>
             <div class="switch"><div class="thumb"></div></div>
           </div>
+          <div class="toggle-row" data-eflag="lighter_ultimates">
+            <div><div class="toggle-title">Lighter Ultimates <code>--lighter-ultimates</code></div><div class="toggle-desc">Skips heavy decorative full-screen effects on ultimates while keeping damage &amp; projectiles.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-eflag="telemetry">
+            <div><div class="toggle-title">Built-in FPS Telemetry <code>--perf-log</code></div><div class="toggle-desc">Logs native FPS, 1% Low, hitches &amp; spike breakdown for Session Analyzer (no on-screen counter).</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
+          <div class="toggle-row" data-eflag="high_priority">
+            <div><div class="toggle-title">High Process Priority <code>Windows</code></div><div class="toggle-desc">Launches the game with Above Normal CPU priority to cut background stutter.</div></div>
+            <div class="switch"><div class="thumb"></div></div>
+          </div>
         </div>
       </div>
 
@@ -421,6 +443,16 @@
             <span class="muted-text" id="modsRunText"></span>
             <span class="muted-text" id="modsIndexStatus"></span>
           </div>
+        </div>
+      </div>
+
+      <div class="error-banner hidden" id="modsGameBoosterBanner">
+        <div class="error-banner-body">
+          <span class="error-icon">⚠</span>
+          <span><strong>Game Booster rilevata:</strong> disinstalla <code>game_booster</code> per avviare il gioco (sostituita dal launcher).</span>
+        </div>
+        <div class="error-banner-actions">
+          <button class="btn btn-warm btn-sm" id="modsUninstallGameBoosterBtn">Disinstalla game_booster</button>
         </div>
       </div>
 

@@ -119,6 +119,9 @@ pub(crate) struct HomeViewState {
 pub(crate) fn refresh_home_state(ui: &AppWindow, config: &LauncherConfig, message: HomeMessage) {
     let state = home_view_state_from_cache(config, HomeActivity::Idle, &message);
     apply_home_view_state(ui, state);
+    ui.set_game_booster_detected(crate::mods::library::has_game_booster(
+        &config.effective_install_dir(),
+    ));
     // Here and not while an operation runs: the game's files are whole again.
     home_art::refresh(ui, config);
     home_notices::apply_home_notices_view(ui, config);

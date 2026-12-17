@@ -254,6 +254,20 @@
       call("perf_set_crowd_flags", [next.crowd_boost, next.floater_cap, next.quiet_logs, next.light_input, next.gc_tune, next.hide_other_damage]);
     });
   });
+  document.querySelectorAll("[data-eflag]").forEach((row) => {
+    row.addEventListener("click", () => {
+      const k = row.dataset.eflag;
+      const next = {
+        lighter_ultimates: !!state.perf_lighter_ultimates,
+        telemetry: state.perf_telemetry !== undefined ? !!state.perf_telemetry : true,
+        high_priority: !!state.perf_high_priority,
+      };
+      next[k] = !next[k];
+      call("perf_set_extra_flags", [next.lighter_ultimates, next.telemetry, next.high_priority]);
+    });
+  });
+  document.getElementById("homeUninstallGameBoosterBtn").addEventListener("click", () => call("uninstall_game_booster"));
+  document.getElementById("modsUninstallGameBoosterBtn").addEventListener("click", () => call("uninstall_game_booster"));
   document.getElementById("perfUseDetectedBtn").addEventListener("click", () => call("perf_use_detected_binary"));
   document.getElementById("perfBrowseBinaryBtn").addEventListener("click", () => call("perf_browse_binary"));
   document.getElementById("perfClearBinaryBtn").addEventListener("click", () => call("perf_clear_binary"));
@@ -597,10 +611,20 @@
     sup.textContent = state.home_support_text || "";
     sup.className = `hero-support ${state.home_support_kind || "neutral"}`;
 
+    const gbDetected = !!state.game_booster_detected;
+    document.getElementById("homeGameBoosterBanner").classList.toggle("hidden", !gbDetected);
+    document.getElementById("modsGameBoosterBanner").classList.toggle("hidden", !gbDetected);
+
     const playBtn = document.getElementById("homePlayBtn");
-    document.getElementById("homePlayText").textContent = state.install_action_text || "Play";
-    playBtn.disabled = !state.install_action_enabled;
-    playBtn.classList.toggle("running", (state.install_action_text || "").toLowerCase().includes("stop"));
+    const isRunning = (state.install_action_text || "").toLowerCase().includes("stop");
+    if (gbDetected && !isRunning) {
+      document.getElementById("homePlayText").textContent = "Disinstalla game_booster";
+      playBtn.disabled = true;
+    } else {
+      document.getElementById("homePlayText").textContent = state.install_action_text || "Play";
+      playBtn.disabled = !state.install_action_enabled;
+    }
+    playBtn.classList.toggle("running", isRunning);
 
     const chkBtn = document.getElementById("homeCheckUpdatesBtn");
     chkBtn.textContent = state.update_check_text || "Check for updates";
@@ -707,6 +731,9 @@
     document.querySelectorAll("[data-cflag]").forEach((r) => {
       r.querySelector(".switch").classList.toggle("on", !!state[`perf_${r.dataset.cflag}`]);
     });
+    document.querySelectorAll("[data-eflag]").forEach((r) => {
+      r.querySelector(".switch").classList.toggle("on", !!state[`perf_${r.dataset.eflag}`]);
+    });
     document.getElementById("perfBinaryPath").textContent = state.perf_custom_binary
       ? `Engine override: ${state.perf_custom_binary}`
       : state.perf_detected_binary
@@ -740,6 +767,7 @@
     document.getElementById("anNewTitle").textContent = state.analyzer_new_title || "New";
     const metrics = [
       ["Maps / Duration", `${state.analyzer_old_dungeons || "-"} (${state.analyzer_old_duration || "-"})`, `${state.analyzer_new_dungeons || "-"} (${state.analyzer_new_duration || "-"})`, state.analyzer_different_maps ? "Different maps" : "Same maps", 0],
+      ["Settings", state.analyzer_old_settings || "Standard / Default", state.analyzer_new_settings || "Standard / Default", (state.analyzer_old_settings || "") === (state.analyzer_new_settings || "") ? "Same" : "Changed", 0],
       ["Avg FPS", state.analyzer_old_avg_fps, state.analyzer_new_avg_fps, state.analyzer_delta_avg_fps, state.analyzer_delta_avg_fps_state],
       ["1% Low FPS", state.analyzer_old_low1_fps, state.analyzer_new_low1_fps, state.analyzer_delta_low1_fps, state.analyzer_delta_low1_fps_state],
       ["Worst Frame", state.analyzer_old_worst_ms, state.analyzer_new_worst_ms, state.analyzer_delta_worst_ms, state.analyzer_delta_worst_ms_state],
@@ -767,8 +795,9 @@
       .map((row) => `
         <div class="session-row ${row.is_old ? "old" : ""} ${row.is_new ? "new" : ""}">
           <div>
-            <div style="font-weight:700;font-size:13px;">${esc(row.local_time)} • ${esc(row.avg_fps)} FPS</div>
+            <div style="font-weight:700;font-size:13px;">${esc(row.local_time)} • ${esc(row.avg_fps)}</div>
             <div class="muted-text">${esc(row.dungeons)} (${esc(row.duration)})</div>
+            <div class="session-settings">${esc(row.settings || "Standard / Default")}</div>
           </div>
           <div class="btn-row">
             <button class="btn btn-sm ${row.is_old ? "btn-warm" : "btn-glass"}" data-an-old="${row.id}">OLD</button>
