@@ -1533,27 +1533,34 @@ impl AppWindow {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(event_loop.create_proxy());
         EVENT_LOOP_ALIVE.store(true, Ordering::Relaxed);
 
+        #[cfg(not(target_os = "windows"))]
         let small_icon = load_small_icon();
-        let taskbar_icon = load_taskbar_icon();
+        #[cfg_attr(target_os = "windows", allow(unused_mut))]
         let mut builder = WindowBuilder::new()
             .with_title("DRH Launcher")
             .with_inner_size(LogicalSize::new(1380.0, 740.0))
             .with_min_inner_size(LogicalSize::new(1040.0, 620.0))
             .with_decorations(false)
             .with_visible(false);
+        #[cfg(not(target_os = "windows"))]
         if let Some(icon) = small_icon.clone() {
             builder = builder.with_window_icon(Some(icon));
-        }
-        #[cfg(target_os = "windows")]
-        if let Some(icon) = taskbar_icon.clone() {
-            use tao::platform::windows::WindowBuilderExtWindows;
-            builder = builder.with_taskbar_icon(Some(icon));
         }
         let window = Rc::new(
             builder
                 .build(&event_loop)
                 .map_err(|e| format!("Could not create window: {e}"))?,
         );
+        #[cfg(target_os = "windows")]
+        if !apply_win32_window_icons(&window) {
+            use tao::platform::windows::WindowExtWindows;
+            if let Some(icon) = load_small_icon() {
+                window.set_window_icon(Some(icon));
+            }
+            if let Some(icon) = load_taskbar_icon() {
+                window.set_taskbar_icon(Some(icon));
+            }
+        }
 
         let webview_data_dir =
             crate::paths::data_dir(&crate::paths::default_install_dir()).join("webview2");
@@ -1586,17 +1593,6 @@ impl AppWindow {
 
         *inner._web_context.borrow_mut() = Some(web_context);
         *inner.webview.borrow_mut() = Some(webview);
-        window.set_visible(true);
-        #[cfg(target_os = "windows")]
-        {
-            use tao::platform::windows::WindowExtWindows;
-            if let Some(icon) = small_icon {
-                window.set_window_icon(Some(icon));
-            }
-            if let Some(icon) = taskbar_icon {
-                window.set_taskbar_icon(Some(icon));
-            }
-        }
 
         let token = NEXT_WINDOW_TOKEN.with(|cell| {
             let t = cell.get();
@@ -1619,9 +1615,24 @@ impl AppWindow {
             return Err("Event loop already consumed".to_string());
         };
         let inner = Rc::clone(&self.inner);
+        #[cfg(target_os = "windows")]
+        {
+            let _ = apply_win32_window_icons(&inner.window);
+        }
+        inner.window.set_visible(true);
+        #[cfg(target_os = "windows")]
+        {
+            let _ = apply_win32_window_icons(&inner.window);
+        }
         event_loop.run(move |event, _, control_flow| {
             let next_timer = process_due_timers();
             match event {
+                Event::NewEvents(StartCause::Init) => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = apply_win32_window_icons(&inner.window);
+                    }
+                }
                 Event::UserEvent(UserEvent::Invoke) => {
                     drain_pending_invokes();
                 }
@@ -1709,6 +1720,74 @@ fn flush_state_to_webview(inner: &Inner) {
     if let Some(webview) = inner.webview.borrow().as_ref() {
         let script = format!("window.__DRH_UPDATE__ && window.__DRH_UPDATE__({json});");
         let _ = webview.evaluate_script(&script);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_win32_window_icons(window: &Window) -> bool {
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Foundation::{HANDLE, HWND};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GCLP_HICON, GCLP_HICONSM, GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+        LR_DEFAULTSIZE, LR_SHARED, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+        SendMessageW, WM_SETICON,
+    };
+    #[cfg(any(target_arch = "aarch64", target_arch = "arm64ec", target_arch = "x86_64"))]
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetClassLongPtrW;
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "arm64ec", target_arch = "x86_64")))]
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetClassLongW;
+
+    let hwnd = window.hwnd() as HWND;
+    if hwnd.is_null() {
+        return false;
+    }
+
+    unsafe {
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let res_id = 1usize as *const u16; // matches `1 ICON "assets/icons/app-icon.ico"` from winresource
+
+        let big_w = GetSystemMetrics(SM_CXICON);
+        let big_h = GetSystemMetrics(SM_CYICON);
+        let mut big_icon: HANDLE =
+            LoadImageW(hinstance, res_id, IMAGE_ICON, big_w, big_h, LR_SHARED);
+        if big_icon.is_null() {
+            big_icon = LoadImageW(
+                hinstance,
+                res_id,
+                IMAGE_ICON,
+                0,
+                0,
+                LR_DEFAULTSIZE | LR_SHARED,
+            );
+        }
+
+        let small_w = GetSystemMetrics(SM_CXSMICON);
+        let small_h = GetSystemMetrics(SM_CYSMICON);
+        let mut small_icon: HANDLE =
+            LoadImageW(hinstance, res_id, IMAGE_ICON, small_w, small_h, LR_SHARED);
+        if small_icon.is_null() {
+            small_icon = big_icon;
+        }
+
+        if big_icon.is_null() {
+            return false;
+        }
+
+        #[cfg(any(target_arch = "aarch64", target_arch = "arm64ec", target_arch = "x86_64"))]
+        {
+            SetClassLongPtrW(hwnd, GCLP_HICON, big_icon as isize);
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, small_icon as isize);
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "arm64ec", target_arch = "x86_64")))]
+        {
+            SetClassLongW(hwnd, GCLP_HICON, big_icon as i32);
+            SetClassLongW(hwnd, GCLP_HICONSM, small_icon as i32);
+        }
+
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big_icon as isize);
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small_icon as isize);
+        true
     }
 }
 

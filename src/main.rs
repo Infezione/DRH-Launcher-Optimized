@@ -277,9 +277,14 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
         &app_shutting_down,
         &game_process,
     ));
-    let enabled_count = mods::library::Library::new(&config.borrow().effective_install_dir())
-        .enabled()
-        .len();
+    let mods_library = mods::library::Library::new(&config.borrow().effective_install_dir());
+    let enabled_count = mods_library.enabled().len();
+    let installed_count = mods_library
+        .scan()
+        .map(|installed| installed.len())
+        .unwrap_or(enabled_count)
+        .max(enabled_count);
+    ui.set_mods_installed_count(installed_count as i32);
     ui.set_mods_enabled_count(enabled_count as i32);
     ui.set_game_booster_detected(mods::library::has_game_booster(
         &config.borrow().effective_install_dir(),

@@ -577,8 +577,8 @@
     }
 
     // HUD
-    document.getElementById("hudVersion").textContent = `v${state.launcher_version || "0.6.4"} • Obsidian Forge`;
-    document.getElementById("aboutVersion").textContent = state.launcher_version || "0.6.4";
+    document.getElementById("hudVersion").textContent = `v${state.launcher_version || "0.6.5"} • Obsidian Forge`;
+    document.getElementById("aboutVersion").textContent = state.launcher_version || "0.6.5";
     const steamPill = document.getElementById("steamPlayersPill");
     document.getElementById("steamPlayersText").textContent = state.steam_players_count || "Steam";
     steamPill.title = state.steam_players_detail || "";
