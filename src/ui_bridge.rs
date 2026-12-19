@@ -483,6 +483,8 @@ enum UserEvent {
     Invoke,
     WakeTasks,
     FlushUi,
+    SuspendUi,
+    ResumeUi,
     Quit,
 }
 
@@ -948,6 +950,8 @@ pub struct AppState {
     pub saved_hide_official_ownership_notice: bool,
     pub start_steam_with_launcher: bool,
     pub saved_start_steam_with_launcher: bool,
+    pub hide_launcher_while_playing: bool,
+    pub saved_hide_launcher_while_playing: bool,
     pub drh_previews: bool,
     pub saved_drh_previews: bool,
     pub pre_launch_command: SharedString,
@@ -1229,6 +1233,8 @@ impl Default for AppState {
             saved_hide_official_ownership_notice: false,
             start_steam_with_launcher: false,
             saved_start_steam_with_launcher: false,
+            hide_launcher_while_playing: true,
+            saved_hide_launcher_while_playing: true,
             drh_previews: false,
             saved_drh_previews: false,
             pre_launch_command: String::new(),
@@ -1418,6 +1424,7 @@ struct Inner {
     dirty: Cell<bool>,
     flush_queued: Cell<bool>,
     ready: Cell<bool>,
+    ui_suspended: Cell<bool>,
 }
 
 pub struct WindowHandle {
@@ -1520,10 +1527,29 @@ impl AppWindow {
 
     fn mark_dirty(&self) {
         self.inner.dirty.set(true);
-        if self.inner.ready.get() && !self.inner.flush_queued.get() {
+        if self.inner.ready.get() && !self.inner.flush_queued.get() && !self.inner.ui_suspended.get()
+        {
             self.inner.flush_queued.set(true);
             let _ = send_user_event(UserEvent::FlushUi);
         }
+    }
+
+    /// Hides the launcher window and queues WebView2 teardown on the next event
+    /// loop turn (never synchronously inside an IPC callback).
+    pub fn suspend_ui_for_game(&self) {
+        if self.inner.ui_suspended.replace(true) {
+            return;
+        }
+        let _ = send_user_event(UserEvent::SuspendUi);
+    }
+
+    /// Restores the launcher window and recreates WebView2 if it was unloaded.
+    pub fn resume_ui_after_game(&self) {
+        let was_suspended = self.inner.ui_suspended.replace(false);
+        if !was_suspended && self.inner.webview.borrow().is_some() {
+            return;
+        }
+        let _ = send_user_event(UserEvent::ResumeUi);
     }
 
     pub fn new() -> Result<Self, PlatformError> {
@@ -1562,11 +1588,6 @@ impl AppWindow {
             }
         }
 
-        let webview_data_dir =
-            crate::paths::data_dir(&crate::paths::default_install_dir()).join("webview2");
-        let _ = std::fs::create_dir_all(&webview_data_dir);
-        let mut web_context = WebContext::new(Some(webview_data_dir));
-
         let inner = Rc::new(Inner {
             state: RefCell::new(AppState::default()),
             callbacks: RefCell::new(Callbacks::default()),
@@ -1576,21 +1597,10 @@ impl AppWindow {
             dirty: Cell::new(true),
             flush_queued: Cell::new(false),
             ready: Cell::new(false),
+            ui_suspended: Cell::new(false),
         });
 
-        let ipc_inner = Rc::downgrade(&inner);
-        let webview = WebViewBuilder::new_with_web_context(&mut web_context)
-            .with_background_color((7, 6, 10, 255))
-            .with_custom_protocol("drh".into(), |_id, request| serve_asset(request.uri().path()))
-            .with_ipc_handler(move |req| {
-                if let Some(inner) = ipc_inner.upgrade() {
-                    handle_ipc(&inner, req.body());
-                }
-            })
-            .with_url("drh://localhost/")
-            .build(window.as_ref())
-            .map_err(|e| format!("Could not initialize WebView2: {e}"))?;
-
+        let (web_context, webview) = create_webview_for_window(&inner)?;
         *inner._web_context.borrow_mut() = Some(web_context);
         *inner.webview.borrow_mut() = Some(webview);
 
@@ -1641,8 +1651,43 @@ impl AppWindow {
                 }
                 Event::UserEvent(UserEvent::FlushUi) => {
                     inner.flush_queued.set(false);
-                    if inner.dirty.get() && inner.ready.get() {
+                    if !inner.ui_suspended.get() && inner.dirty.get() && inner.ready.get() {
                         flush_state_to_webview(&inner);
+                    }
+                }
+                Event::UserEvent(UserEvent::SuspendUi) => {
+                    if inner.ui_suspended.get() {
+                        inner.window.set_visible(false);
+                        inner.ready.set(false);
+                        inner.flush_queued.set(false);
+                        // Drop WebView first so ICoreWebView2Controller::Close() runs while WebContext is still alive.
+                        let _ = inner.webview.borrow_mut().take();
+                        let _ = inner._web_context.borrow_mut().take();
+                    }
+                }
+                Event::UserEvent(UserEvent::ResumeUi) => {
+                    if !inner.ui_suspended.get() {
+                        if inner.webview.borrow().is_none() {
+                            if let Ok((web_context, webview)) = create_webview_for_window(&inner) {
+                                *inner._web_context.borrow_mut() = Some(web_context);
+                                *inner.webview.borrow_mut() = Some(webview);
+                            }
+                        }
+                        inner.dirty.set(true);
+                        #[cfg(target_os = "windows")]
+                        {
+                            let _ = apply_win32_window_icons(&inner.window);
+                        }
+                        inner.window.set_visible(true);
+                        inner.window.set_focus();
+                        #[cfg(target_os = "windows")]
+                        {
+                            let _ = apply_win32_window_icons(&inner.window);
+                        }
+                        if inner.ready.get() {
+                            inner.flush_queued.set(false);
+                            flush_state_to_webview(&inner);
+                        }
                     }
                 }
                 Event::UserEvent(UserEvent::Quit) => {
@@ -1696,6 +1741,26 @@ impl AppWindow {
         #[allow(unreachable_code)]
         Ok(())
     }
+}
+
+fn create_webview_for_window(inner: &Rc<Inner>) -> Result<(WebContext, WebView), PlatformError> {
+    let webview_data_dir =
+        crate::paths::data_dir(&crate::paths::default_install_dir()).join("webview2");
+    let _ = std::fs::create_dir_all(&webview_data_dir);
+    let mut web_context = WebContext::new(Some(webview_data_dir));
+    let ipc_inner = Rc::downgrade(inner);
+    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_background_color((7, 6, 10, 255))
+        .with_custom_protocol("drh".into(), |_id, request| serve_asset(request.uri().path()))
+        .with_ipc_handler(move |req| {
+            if let Some(inner) = ipc_inner.upgrade() {
+                handle_ipc(&inner, req.body());
+            }
+        })
+        .with_url("drh://localhost/")
+        .build(inner.window.as_ref())
+        .map_err(|e| format!("Could not initialize WebView2: {e}"))?;
+    Ok((web_context, webview))
 }
 
 fn drain_pending_invokes() {
@@ -1987,6 +2052,7 @@ fn apply_frontend_set(st: &mut AppState, key: &str, v: &serde_json::Value) {
         "download_cache_limit" => if let Some(s) = v.as_str() { st.download_cache_limit = s.to_string(); },
         "hide_official_ownership_notice" => if let Some(b) = v.as_bool() { st.hide_official_ownership_notice = b; },
         "start_steam_with_launcher" => if let Some(b) = v.as_bool() { st.start_steam_with_launcher = b; },
+        "hide_launcher_while_playing" => if let Some(b) = v.as_bool() { st.hide_launcher_while_playing = b; },
         "drh_previews" => if let Some(b) = v.as_bool() { st.drh_previews = b; },
         "pre_launch_command" => if let Some(s) = v.as_str() { st.pre_launch_command = s.to_string(); },
         "game_frame_rate" => if let Some(s) = v.as_str() { st.game_frame_rate = s.to_string(); },
@@ -2386,6 +2452,8 @@ prop_accessors! {
     (get_saved_hide_official_ownership_notice, set_saved_hide_official_ownership_notice, saved_hide_official_ownership_notice, bool),
     (get_start_steam_with_launcher, set_start_steam_with_launcher, start_steam_with_launcher, bool),
     (get_saved_start_steam_with_launcher, set_saved_start_steam_with_launcher, saved_start_steam_with_launcher, bool),
+    (get_hide_launcher_while_playing, set_hide_launcher_while_playing, hide_launcher_while_playing, bool),
+    (get_saved_hide_launcher_while_playing, set_saved_hide_launcher_while_playing, saved_hide_launcher_while_playing, bool),
     (get_drh_previews, set_drh_previews, drh_previews, bool),
     (get_saved_drh_previews, set_saved_drh_previews, saved_drh_previews, bool),
     (get_pre_launch_command, set_pre_launch_command, pre_launch_command, SharedString),

@@ -35,6 +35,10 @@ pub struct LauncherConfig {
     /// on, or did it in Settings: Home does not ask again.
     #[serde(default)]
     pub start_steam_offer_answered: bool,
+    /// Hides the launcher window and unloads WebView2 while DRH is running,
+    /// then reopens automatically when the game exits.
+    #[serde(default = "default_true")]
+    pub hide_launcher_while_playing: bool,
     #[serde(default = "default_hide_haxe_iteratee_log_lines")]
     pub hide_haxe_iteratee_log_lines: bool,
     /// The user went past the notice shown before playing with mods.
@@ -453,6 +457,7 @@ impl Default for LauncherConfig {
             hide_official_ownership_notice: false,
             start_steam_with_launcher: false,
             start_steam_offer_answered: false,
+            hide_launcher_while_playing: true,
             hide_haxe_iteratee_log_lines: default_hide_haxe_iteratee_log_lines(),
             mods_disclosure_confirmed: false,
             mods_sort: ModsSort::default(),
@@ -980,5 +985,22 @@ mod tests {
         assert!(args.contains(&"--perf-log".to_string()));
         assert!(args.contains(&"--high-priority".to_string()));
         assert!(args.iter().any(|a| a == "--preset=UltraLow"));
+    }
+
+    #[test]
+    fn hide_launcher_while_playing_defaults_true_and_round_trips() {
+        let mut raw = serde_json::to_value(LauncherConfig::default()).expect("serialize config");
+        raw.as_object_mut()
+            .expect("config object")
+            .remove("hide_launcher_while_playing");
+        let parsed: LauncherConfig = serde_json::from_value(raw).expect("deserialize legacy config");
+        assert!(parsed.hide_launcher_while_playing);
+
+        let mut disabled = LauncherConfig::default();
+        disabled.hide_launcher_while_playing = false;
+        let json = serde_json::to_string(&disabled).expect("serialize disabled config");
+        let reloaded: LauncherConfig =
+            serde_json::from_str(&json).expect("deserialize disabled config");
+        assert!(!reloaded.hide_launcher_while_playing);
     }
 }

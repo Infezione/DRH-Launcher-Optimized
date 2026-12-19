@@ -219,6 +219,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
     let launcher_version_history = Arc::new(Mutex::new(Vec::<RepositoryRelease>::new()));
     let pending_drh_version_install = Arc::new(Mutex::new(None::<String>));
     let app_shutting_down = Arc::new(AtomicBool::new(false));
+    let game_running = Arc::new(AtomicBool::new(false));
     let session_log_finisher = SessionLogFinisher::new(Arc::clone(&app_shutting_down));
     let game_process = Rc::new(RefCell::new(None::<game_launch::RunningGame>));
     let game_monitor = Rc::new(Timer::default());
@@ -356,6 +357,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
         let game_process = Rc::clone(&game_process);
         let game_monitor = Rc::clone(&game_monitor);
         let game_stop_timer = Rc::clone(&game_stop_timer);
+        let game_running = Arc::clone(&game_running);
         let app_shutting_down = Arc::clone(&app_shutting_down);
         let session_log_finisher = session_log_finisher.clone();
         let release_source = release_source.clone();
@@ -379,6 +381,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
                     config.clone(),
                     Rc::clone(&game_process),
                     Rc::clone(&game_monitor),
+                    Arc::clone(&game_running),
                     session_log_finisher.clone(),
                     false,
                 );
@@ -387,6 +390,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
             if finalize_exited_game(
                 &game_process,
                 &game_monitor,
+                &game_running,
                 &config,
                 ui.as_weak(),
                 &session_log_finisher,
@@ -494,14 +498,19 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
                         );
                         mods_page.game_launched(game.with_mods);
                         game_process.borrow_mut().replace(game);
+                        game_running.store(true, Ordering::Relaxed);
                         refresh_playing_state(&ui, &config, HomeMessage::Running, false);
                         start_game_monitor(
                             Rc::clone(&game_monitor),
                             ui.as_weak(),
                             config.clone(),
                             Rc::clone(&game_process),
+                            Arc::clone(&game_running),
                             session_log_finisher.clone(),
                         );
+                        if config.hide_launcher_while_playing {
+                            ui.suspend_ui_for_game();
+                        }
                     }
                     Err(error) => {
                         log_for_config(&config, diagnostics::LogLevel::Error, &error);
@@ -659,6 +668,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
         let config = Rc::clone(&config);
         let game_process = Rc::clone(&game_process);
         let game_monitor = Rc::clone(&game_monitor);
+        let game_running = Arc::clone(&game_running);
         let app_shutting_down = Arc::clone(&app_shutting_down);
         let session_log_finisher = session_log_finisher.clone();
         ui.unwrap().on_confirm_appimage_action(move || {
@@ -677,6 +687,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
             let _ = finalize_exited_game(
                 &game_process,
                 &game_monitor,
+                &game_running,
                 &config.borrow(),
                 ui.as_weak(),
                 &session_log_finisher,
@@ -746,6 +757,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
         let config = Rc::clone(&config);
         let game_process = Rc::clone(&game_process);
         let game_monitor = Rc::clone(&game_monitor);
+        let game_running = Arc::clone(&game_running);
         let latest_launcher_update = Arc::clone(&latest_launcher_update);
         let app_shutting_down = Arc::clone(&app_shutting_down);
         let session_log_finisher = session_log_finisher.clone();
@@ -767,6 +779,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
             let _ = finalize_exited_game(
                 &game_process,
                 &game_monitor,
+                &game_running,
                 &config.borrow(),
                 ui.as_weak(),
                 &session_log_finisher,
@@ -1028,6 +1041,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
             config.download_cache_limit = limit;
             config.hide_official_ownership_notice = ui.get_hide_official_ownership_notice();
             config.start_steam_with_launcher = ui.get_start_steam_with_launcher();
+            config.hide_launcher_while_playing = ui.get_hide_launcher_while_playing();
             if config.start_steam_with_launcher {
                 // Chosen here: Home has nothing left to offer.
                 config.start_steam_offer_answered = true;
@@ -2012,6 +2026,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
         let config = Rc::clone(&config);
         let game_process = Rc::clone(&game_process);
         let game_monitor = Rc::clone(&game_monitor);
+        let game_running = Arc::clone(&game_running);
         let app_shutting_down = Arc::clone(&app_shutting_down);
         let session_log_finisher = session_log_finisher.clone();
         ui.unwrap().window().on_close_requested(move || {
@@ -2033,6 +2048,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
             let _ = finalize_exited_game(
                 &game_process,
                 &game_monitor,
+                &game_running,
                 &config.borrow(),
                 ui.as_weak(),
                 &session_log_finisher,
@@ -2064,6 +2080,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
         let game_process = Rc::clone(&game_process);
         let game_monitor = Rc::clone(&game_monitor);
         let game_stop_timer = Rc::clone(&game_stop_timer);
+        let game_running = Arc::clone(&game_running);
         let app_shutting_down = Arc::clone(&app_shutting_down);
         let session_log_finisher = session_log_finisher.clone();
         ui.unwrap().on_confirm_close(move || {
@@ -2085,6 +2102,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
                 config.borrow().clone(),
                 Rc::clone(&game_process),
                 Rc::clone(&game_monitor),
+                Arc::clone(&game_running),
                 session_log_finisher.clone(),
                 true,
             );
@@ -2200,6 +2218,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
         ui.as_weak(),
         Rc::clone(&config),
         Arc::clone(&app_shutting_down),
+        Arc::clone(&game_running),
         Arc::clone(&last_players_text),
         &steam_network_timer,
     );
@@ -2207,6 +2226,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
         ui.as_weak(),
         Rc::clone(&config),
         Arc::clone(&app_shutting_down),
+        Arc::clone(&game_running),
         &steam_local_timer,
     );
 
@@ -2890,6 +2910,7 @@ fn start_steam_local_timer(
     ui: slint::Weak<AppWindow>,
     config: Rc<RefCell<LauncherConfig>>,
     app_shutting_down: Arc<AtomicBool>,
+    game_running: Arc<AtomicBool>,
     timer: &Timer,
 ) {
     {
@@ -2901,6 +2922,9 @@ fn start_steam_local_timer(
         });
     }
     timer.start(TimerMode::Repeated, Duration::from_secs(10), move || {
+        if game_running.load(Ordering::Relaxed) {
+            return;
+        }
         start_steam_status_check(
             ui.clone(),
             config.borrow().clone(),
@@ -3005,10 +3029,14 @@ fn start_steam_network_timer(
     ui: slint::Weak<AppWindow>,
     config: Rc<RefCell<LauncherConfig>>,
     app_shutting_down: Arc<AtomicBool>,
+    game_running: Arc<AtomicBool>,
     last_players_text: Arc<Mutex<String>>,
     timer: &Timer,
 ) {
     timer.start(TimerMode::Repeated, Duration::from_secs(300), move || {
+        if game_running.load(Ordering::Relaxed) {
+            return;
+        }
         start_official_buildid_check(
             ui.clone(),
             config.borrow().clone(),
@@ -3167,6 +3195,8 @@ fn refresh_settings_view(ui: &AppWindow, config: &LauncherConfig, save_text: &st
     ui.set_saved_hide_official_ownership_notice(config.hide_official_ownership_notice);
     ui.set_start_steam_with_launcher(config.start_steam_with_launcher);
     ui.set_saved_start_steam_with_launcher(config.start_steam_with_launcher);
+    ui.set_hide_launcher_while_playing(config.hide_launcher_while_playing);
+    ui.set_saved_hide_launcher_while_playing(config.hide_launcher_while_playing);
     ui.set_drh_previews(config.drh_previews);
     ui.set_saved_drh_previews(config.drh_previews);
     ui.set_hide_haxe_iteratee_log_lines(config.hide_haxe_iteratee_log_lines);

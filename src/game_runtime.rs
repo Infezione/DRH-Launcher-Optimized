@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -67,6 +67,7 @@ impl SessionLogFinisher {
                     return;
                 };
                 refresh_logs_view(&ui, &event_config);
+                ui.invoke_analyzer_refresh();
             });
         });
         self.pending
@@ -76,7 +77,8 @@ impl SessionLogFinisher {
     }
 }
 
-const GAME_PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const GAME_MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const GAME_STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) fn refresh_playing_state(
     ui: &AppWindow,
@@ -93,10 +95,11 @@ pub(crate) fn start_game_monitor(
     ui: slint::Weak<AppWindow>,
     config: LauncherConfig,
     game_process: Rc<RefCell<Option<game_launch::RunningGame>>>,
+    game_running: Arc<AtomicBool>,
     session_log_finisher: SessionLogFinisher,
 ) {
     let timer_handle = Rc::clone(&timer);
-    timer.start(TimerMode::Repeated, GAME_PROCESS_POLL_INTERVAL, move || {
+    timer.start(TimerMode::Repeated, GAME_MONITOR_POLL_INTERVAL, move || {
         let finished = {
             let mut process = game_process.borrow_mut();
             let Some(game) = process.as_mut() else {
@@ -135,6 +138,7 @@ pub(crate) fn start_game_monitor(
         };
 
         timer_handle.stop();
+        game_running.store(false, Ordering::Relaxed);
         log_for_config(&config, level, &message);
         if let Some(ui) = ui.upgrade() {
             if ui.get_close_confirmation_visible() {
@@ -143,6 +147,8 @@ pub(crate) fn start_game_monitor(
             }
             refresh_home_state(&ui, &config, home_message_from_process_result(&message));
             refresh_logs_view(&ui, &config);
+            ui.invoke_analyzer_refresh();
+            ui.resume_ui_after_game();
         }
     });
 }
@@ -173,6 +179,7 @@ pub(crate) fn process_is_running(
 pub(crate) fn finalize_exited_game(
     game_process: &Rc<RefCell<Option<game_launch::RunningGame>>>,
     game_monitor: &Timer,
+    game_running: &Arc<AtomicBool>,
     config: &LauncherConfig,
     ui: slint::Weak<AppWindow>,
     session_log_finisher: &SessionLogFinisher,
@@ -188,8 +195,12 @@ pub(crate) fn finalize_exited_game(
     let (game, status) = taken?;
 
     game_monitor.stop();
-    let (level, message) = complete_exited_game(game, status, session_log_finisher, ui, config);
+    game_running.store(false, Ordering::Relaxed);
+    let (level, message) = complete_exited_game(game, status, session_log_finisher, ui.clone(), config);
     log_for_config(config, level, &message);
+    if let Some(ui_handle) = ui.upgrade() {
+        ui_handle.resume_ui_after_game();
+    }
     Some(message)
 }
 
@@ -214,6 +225,7 @@ pub(crate) fn begin_game_stop(
     config: LauncherConfig,
     game_process: Rc<RefCell<Option<game_launch::RunningGame>>>,
     game_monitor: Rc<Timer>,
+    game_running: Arc<AtomicBool>,
     session_log_finisher: SessionLogFinisher,
     quit_when_finished: bool,
 ) {
@@ -241,7 +253,7 @@ pub(crate) fn begin_game_stop(
         graceful_error.map(|error| format!("graceful shutdown request failed: {error}"));
     let timer_handle = Rc::clone(&timer);
 
-    timer.start(TimerMode::Repeated, GAME_PROCESS_POLL_INTERVAL, move || {
+    timer.start(TimerMode::Repeated, GAME_STOP_POLL_INTERVAL, move || {
         let mut failure = None;
         let finished = {
             let mut process = game_process.borrow_mut();
@@ -252,6 +264,7 @@ pub(crate) fn begin_game_stop(
                     &config,
                     &game_process,
                     &game_monitor,
+                    &game_running,
                     &session_log_finisher,
                     quit_when_finished,
                     Ok("DRH is not running.".to_string()),
@@ -306,6 +319,7 @@ pub(crate) fn begin_game_stop(
                 &config,
                 &game_process,
                 &game_monitor,
+                &game_running,
                 &session_log_finisher,
                 quit_when_finished,
                 Err(error),
@@ -345,6 +359,7 @@ pub(crate) fn begin_game_stop(
             &config,
             &game_process,
             &game_monitor,
+            &game_running,
             &session_log_finisher,
             quit_when_finished,
             finish_result,
@@ -357,22 +372,29 @@ fn finish_game_stop(
     config: &LauncherConfig,
     game_process: &Rc<RefCell<Option<game_launch::RunningGame>>>,
     game_monitor: &Rc<Timer>,
+    game_running: &Arc<AtomicBool>,
     session_log_finisher: &SessionLogFinisher,
     quit_when_finished: bool,
     result: Result<String, String>,
 ) {
     let Some(ui) = ui.upgrade() else {
+        if result.is_ok() {
+            game_running.store(false, Ordering::Relaxed);
+        }
         return;
     };
 
     match result {
         Ok(message) => {
+            game_running.store(false, Ordering::Relaxed);
             log_for_config(config, diagnostics::LogLevel::Info, &message);
             if quit_when_finished {
                 let _ = ui.window().hide();
             } else {
                 refresh_home_state(&ui, config, home_message_from_process_result(&message));
                 refresh_logs_view(&ui, config);
+                ui.invoke_analyzer_refresh();
+                ui.resume_ui_after_game();
             }
         }
         Err(error) => {
@@ -384,12 +406,14 @@ fn finish_game_stop(
                     ui.as_weak(),
                     config.clone(),
                     Rc::clone(game_process),
+                    Arc::clone(game_running),
                     session_log_finisher.clone(),
                 );
             } else {
                 let _ = finalize_exited_game(
                     game_process,
                     game_monitor,
+                    game_running,
                     config,
                     ui.as_weak(),
                     session_log_finisher,

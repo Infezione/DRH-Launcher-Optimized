@@ -69,7 +69,12 @@
     hue: Math.random() > 0.4 ? "#f07a37" : "#f2b64a",
   }));
 
+  let emberRaf = 0;
   function tickEmbers() {
+    if (document.hidden) {
+      emberRaf = 0;
+      return;
+    }
     ctx.clearRect(0, 0, W, H);
     for (const p of embers) {
       p.y -= p.vy;
@@ -86,9 +91,14 @@
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       ctx.fill();
     }
-    requestAnimationFrame(tickEmbers);
+    emberRaf = requestAnimationFrame(tickEmbers);
   }
-  requestAnimationFrame(tickEmbers);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !emberRaf) {
+      emberRaf = requestAnimationFrame(tickEmbers);
+    }
+  });
+  emberRaf = requestAnimationFrame(tickEmbers);
 
   // Page navigation + history stack for top-left Back arrow
   const navHistory = [];
@@ -372,6 +382,11 @@
       if (idx === 1) call("ensure_logs");
     });
   });
+  document.getElementById("setHideWhilePlayingRow").addEventListener("click", () => {
+    state.hide_launcher_while_playing = !(state.hide_launcher_while_playing !== false);
+    setVals({ hide_launcher_while_playing: state.hide_launcher_while_playing });
+    renderSettingsGeneral();
+  });
   document.getElementById("setSteamAutoRow").addEventListener("click", () => {
     state.start_steam_with_launcher = !state.start_steam_with_launcher;
     setVals({ start_steam_with_launcher: state.start_steam_with_launcher });
@@ -492,6 +507,7 @@
       (state.download_cache_limit ?? "") !== (state.saved_download_cache_limit ?? "") ||
       Boolean(state.hide_official_ownership_notice) !== Boolean(state.saved_hide_official_ownership_notice) ||
       Boolean(state.start_steam_with_launcher) !== Boolean(state.saved_start_steam_with_launcher) ||
+      Boolean(state.hide_launcher_while_playing ?? true) !== Boolean(state.saved_hide_launcher_while_playing ?? true) ||
       Boolean(state.drh_previews) !== Boolean(state.saved_drh_previews);
     document.getElementById("setCancelBtn").disabled = !genDirty;
     document.getElementById("setSaveBtn").disabled = !genDirty;
@@ -507,6 +523,7 @@
   }
 
   function renderSettingsGeneral() {
+    document.querySelector("#setHideWhilePlayingRow .switch").classList.toggle("on", state.hide_launcher_while_playing !== false);
     document.querySelector("#setSteamAutoRow .switch").classList.toggle("on", !!state.start_steam_with_launcher);
     document.querySelector("#setOwnershipNoticeRow .switch").classList.toggle("on", !state.hide_official_ownership_notice);
     document.querySelector("#setPreviewsRow .switch").classList.toggle("on", !!state.drh_previews);
@@ -577,8 +594,8 @@
     }
 
     // HUD
-    document.getElementById("hudVersion").textContent = `v${state.launcher_version || "0.6.5"} • Obsidian Forge`;
-    document.getElementById("aboutVersion").textContent = state.launcher_version || "0.6.5";
+    document.getElementById("hudVersion").textContent = `v${state.launcher_version || "0.6.6"} • Obsidian Forge`;
+    document.getElementById("aboutVersion").textContent = state.launcher_version || "0.6.6";
     const steamPill = document.getElementById("steamPlayersPill");
     document.getElementById("steamPlayersText").textContent = state.steam_players_count || "Steam";
     steamPill.title = state.steam_players_detail || "";
