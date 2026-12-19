@@ -10,6 +10,7 @@ pub const HEALTH_CRASH: i32 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerfSample {
+    pub elapsed_s: f64,
     pub avg_fps: f64,
     pub low1_fps: f64,
     pub worst_ms: u32,
@@ -17,8 +18,23 @@ pub struct PerfSample {
     pub hitches_small: u32,
     pub heap_mb: u32,
     pub family: Option<String>,
+    pub raw_zone: String,
     pub upload_ms: u32,
     pub gc_ms: u32,
+    pub logic_hitches: u32,
+    pub render_hitches: u32,
+    pub gc_hitches: u32,
+    pub is_native: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChartPoint {
+    pub minute: f64,
+    pub avg_fps: f64,
+    pub low1_fps: f64,
+    pub hitches: u32,
+    pub worst_ms: u32,
+    pub zone: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -27,8 +43,11 @@ pub struct SessionSummary {
     pub duration_label: String,
     pub dungeons: String,
     pub settings: String,
+    pub upload_gc: String,
+    pub spike_causes: String,
     pub dungeon_families: Vec<String>,
     pub samples: usize,
+    pub total_sec: f64,
     pub dungeon_samples: usize,
     pub avg_fps: f64,
     pub low1_fps: f64,
@@ -49,6 +68,8 @@ pub struct SessionColumn {
     pub duration: String,
     pub dungeons: String,
     pub settings: String,
+    pub upload_gc: String,
+    pub spike_causes: String,
     pub avg_fps: String,
     pub low1_fps: String,
     pub worst_ms: String,
@@ -64,6 +85,7 @@ pub struct SessionColumn {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ComparisonDelta {
+    pub settings_diff: String,
     pub avg_fps: String,
     pub avg_fps_state: i32,
     pub low1_fps: String,
@@ -100,7 +122,7 @@ pub struct SessionCatalogEntry {
     pub mod_top_summary: String,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionComparison {
     pub old_id: usize,
     pub new_id: usize,
@@ -111,36 +133,57 @@ pub struct SessionComparison {
     pub verdict_state: i32,
     pub different_maps: bool,
     pub markdown_report: String,
+    pub old_chart: Vec<ChartPoint>,
+    pub new_chart: Vec<ChartPoint>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct PerfStats {
     samples: usize,
     dungeon_samples: usize,
-    avg_fps_sum: f64,
-    low1_fps_sum: f64,
-    worst_ms_sum: u64,
+    total_sec: f64,
+    dungeon_sec: f64,
+    avg_fps_weighted_sum: f64,
+    low1_fps_weighted_sum: f64,
+    worst_ms_weighted_sum: f64,
     worst_ms_max: u32,
     hitches_50_sum: u64,
     hitches_small_sum: u64,
     heap_peak_mb: u32,
+    upload_ms_sum: u64,
+    gc_ms_sum: u64,
+    logic_hitches_sum: u64,
+    render_hitches_sum: u64,
+    gc_hitches_sum: u64,
+    has_native: bool,
     families: Vec<String>,
     saw_town: bool,
 }
 
 impl PerfStats {
     fn push(&mut self, sample: &PerfSample) {
+        let w = sample.elapsed_s.max(1.0);
         self.samples += 1;
-        self.avg_fps_sum += sample.avg_fps;
-        self.low1_fps_sum += sample.low1_fps;
-        self.worst_ms_sum += u64::from(sample.worst_ms);
+        self.total_sec += w;
+        self.avg_fps_weighted_sum += sample.avg_fps * w;
+        self.low1_fps_weighted_sum += sample.low1_fps * w;
+        self.worst_ms_weighted_sum += f64::from(sample.worst_ms) * w;
         self.worst_ms_max = self.worst_ms_max.max(sample.worst_ms);
         self.hitches_50_sum += u64::from(sample.hitches_50);
         self.hitches_small_sum += u64::from(sample.hitches_small);
         self.heap_peak_mb = self.heap_peak_mb.max(sample.heap_mb);
+        self.upload_ms_sum += u64::from(sample.upload_ms);
+        self.gc_ms_sum += u64::from(sample.gc_ms);
+        self.logic_hitches_sum += u64::from(sample.logic_hitches);
+        self.render_hitches_sum += u64::from(sample.render_hitches);
+        self.gc_hitches_sum += u64::from(sample.gc_hitches);
+        if sample.is_native {
+            self.has_native = true;
+        }
         match &sample.family {
             Some(fam) => {
                 self.dungeon_samples += 1;
+                self.dungeon_sec += w;
                 if !self.families.contains(fam) {
                     self.families.push(fam.clone());
                 }
@@ -152,23 +195,49 @@ impl PerfStats {
     }
 
     fn avg_fps(&self) -> f64 {
-        self.avg_fps_sum / (self.samples.max(1) as f64)
+        self.avg_fps_weighted_sum / self.total_sec.max(1.0)
     }
 
     fn low1_fps(&self) -> f64 {
-        self.low1_fps_sum / (self.samples.max(1) as f64)
+        self.low1_fps_weighted_sum / self.total_sec.max(1.0)
     }
 
     fn mean_worst_ms(&self) -> f64 {
-        (self.worst_ms_sum as f64) / (self.samples.max(1) as f64)
+        self.worst_ms_weighted_sum / self.total_sec.max(1.0)
     }
 
     fn hitches_per_min(&self) -> f64 {
-        (self.hitches_50_sum as f64) / (self.samples.max(1) as f64)
+        let mins = (self.total_sec / 60.0).max(1.0 / 60.0);
+        (self.hitches_50_sum as f64) / mins
     }
 
     fn small_hitches_per_min(&self) -> f64 {
-        (self.hitches_small_sum as f64) / (self.samples.max(1) as f64)
+        let mins = (self.total_sec / 60.0).max(1.0 / 60.0);
+        (self.hitches_small_sum as f64) / mins
+    }
+
+    fn upload_ms_per_min(&self) -> f64 {
+        let mins = (self.total_sec / 60.0).max(1.0 / 60.0);
+        (self.upload_ms_sum as f64) / mins
+    }
+
+    fn gc_ms_per_min(&self) -> f64 {
+        let mins = (self.total_sec / 60.0).max(1.0 / 60.0);
+        (self.gc_ms_sum as f64) / mins
+    }
+}
+
+pub fn format_duration_sec(sec: f64) -> String {
+    let total = sec.round().max(0.0) as u64;
+    if total < 60 {
+        return format!("{total}s");
+    }
+    let mins = total / 60;
+    let rem = total % 60;
+    if mins >= 10 || rem == 0 {
+        format!("{mins} min")
+    } else {
+        format!("{mins}m {rem:02}s")
     }
 }
 
@@ -307,13 +376,61 @@ pub fn build_comparison(
     let old_summary = aggregate_entry_summary(old_entry, dungeon_only, dungeon_filter);
     let new_summary = aggregate_entry_summary(new_entry, dungeon_only, dungeon_filter);
 
-    compare_summaries(
+    let mut cmp = compare_summaries(
         old_entry.id,
         new_entry.id,
         &old_summary,
         &new_summary,
         dungeon_filter,
-    )
+    );
+    cmp.old_chart = build_chart_points(old_entry, dungeon_only, dungeon_filter);
+    cmp.new_chart = build_chart_points(new_entry, dungeon_only, dungeon_filter);
+    cmp
+}
+
+fn build_chart_points(
+    entry: &SessionCatalogEntry,
+    dungeon_only: bool,
+    dungeon_filter: Option<&str>,
+) -> Vec<ChartPoint> {
+    let mut raw = Vec::new();
+    let mut cum_sec = 0.0;
+    for sample in &entry.samples {
+        if let Some(target_fam) = dungeon_filter {
+            if sample.family.as_deref() != Some(target_fam) {
+                continue;
+            }
+        } else if dungeon_only && sample.family.is_none() {
+            continue;
+        }
+        cum_sec += sample.elapsed_s.max(1.0);
+        raw.push(ChartPoint {
+            minute: cum_sec / 60.0,
+            avg_fps: sample.avg_fps,
+            low1_fps: sample.low1_fps,
+            hitches: sample.hitches_50,
+            worst_ms: sample.worst_ms,
+            zone: sample.family.clone().unwrap_or_else(|| {
+                if sample.raw_zone.is_empty() {
+                    "Town".to_string()
+                } else {
+                    humanize_zone_key(&sample.raw_zone)
+                }
+            }),
+        });
+    }
+    const MAX_POINTS: usize = 80;
+    if raw.len() <= MAX_POINTS {
+        return raw;
+    }
+    let step = raw.len() as f64 / MAX_POINTS as f64;
+    let mut out = Vec::with_capacity(MAX_POINTS);
+    for i in 0..MAX_POINTS {
+        let idx = ((i as f64) * step).floor() as usize;
+        let idx = idx.min(raw.len() - 1);
+        out.push(raw[idx].clone());
+    }
+    out
 }
 
 fn aggregate_entry_summary(
@@ -335,17 +452,21 @@ fn aggregate_entry_summary(
 
     let duration_label = if let Some(target_fam) = dungeon_filter {
         if stats.samples > 0 {
-            format!("{} min ({target_fam})", stats.samples)
+            format!("{} ({target_fam})", format_duration_sec(stats.total_sec))
         } else {
-            format!("0 min ({target_fam})")
+            format!("0s ({target_fam})")
         }
     } else if stats.samples > 0 {
         if dungeon_only {
-            format!("{} min combat", stats.samples)
+            format!("{} combat", format_duration_sec(stats.total_sec))
         } else if stats.dungeon_samples > 0 {
-            format!("{} min ({} min dungeon)", stats.samples, stats.dungeon_samples)
+            format!(
+                "{} ({} dungeon)",
+                format_duration_sec(stats.total_sec),
+                format_duration_sec(stats.dungeon_sec)
+            )
         } else {
-            format!("{} min telemetry", stats.samples)
+            format!("{} telemetry", format_duration_sec(stats.total_sec))
         }
     } else if entry.has_telemetry && dungeon_only {
         "Town only (0 dungeon min)".to_string()
@@ -369,13 +490,35 @@ fn aggregate_entry_summary(
         "Town only".to_string()
     };
 
+    let upload_gc = if stats.upload_ms_sum > 0 || stats.gc_ms_sum > 0 || stats.has_native {
+        format!(
+            "Upload {:.0} ms/m · GC {:.0} ms/m",
+            stats.upload_ms_per_min(),
+            stats.gc_ms_per_min()
+        )
+    } else {
+        "—".to_string()
+    };
+    let spike_total = stats.logic_hitches_sum + stats.render_hitches_sum + stats.gc_hitches_sum;
+    let spike_causes = if spike_total > 0 {
+        format!(
+            "Logic {} · Render/Present {} · Auto-GC {}",
+            stats.logic_hitches_sum, stats.render_hitches_sum, stats.gc_hitches_sum
+        )
+    } else {
+        "—".to_string()
+    };
+
     SessionSummary {
         title: entry.local_time.clone(),
         duration_label,
         dungeons,
         settings: entry.settings.clone(),
+        upload_gc,
+        spike_causes,
         dungeon_families: stats.families.clone(),
         samples: stats.samples,
+        total_sec: stats.total_sec,
         dungeon_samples: stats.dungeon_samples,
         avg_fps: stats.avg_fps(),
         low1_fps: stats.low1_fps(),
@@ -406,9 +549,12 @@ fn build_catalog_entry(
 
             let mut dungeon_families = Vec::new();
             let mut saw_town = false;
-            let mut fps_sum = 0.0;
+            let mut fps_weighted = 0.0;
+            let mut total_sec = 0.0;
             for sample in &samples {
-                fps_sum += sample.avg_fps;
+                let w = sample.elapsed_s.max(1.0);
+                fps_weighted += sample.avg_fps * w;
+                total_sec += w;
                 match &sample.family {
                     Some(fam) => {
                         if !dungeon_families.contains(fam) {
@@ -430,12 +576,12 @@ fn build_catalog_entry(
             };
             let dungeons_search = dungeon_families.join(", ");
             let duration_short = if has_telemetry {
-                format!("{} min", samples.len())
+                format_duration_sec(total_sec)
             } else {
                 "<1 min".to_string()
             };
             let avg_fps_short = if has_telemetry {
-                format!("{:.0} FPS", fps_sum / (samples.len() as f64))
+                format!("{:.0} FPS", fps_weighted / total_sec.max(1.0))
             } else {
                 "No FPS".to_string()
             };
@@ -502,6 +648,8 @@ pub fn compare_summaries(
         verdict_state,
         different_maps,
         markdown_report,
+        old_chart: Vec::new(),
+        new_chart: Vec::new(),
     }
 }
 
@@ -511,6 +659,8 @@ fn empty_column(title: &str, health: &str, health_level: i32) -> SessionColumn {
         duration: "No telemetry".to_string(),
         dungeons: "—".to_string(),
         settings: "—".to_string(),
+        upload_gc: "—".to_string(),
+        spike_causes: "—".to_string(),
         avg_fps: "—".to_string(),
         low1_fps: "—".to_string(),
         worst_ms: "—".to_string(),
@@ -538,6 +688,8 @@ fn summary_to_column(summary: &SessionSummary) -> SessionColumn {
             duration: summary.duration_label.clone(),
             dungeons: summary.dungeons.clone(),
             settings: summary.settings.clone(),
+            upload_gc: summary.upload_gc.clone(),
+            spike_causes: summary.spike_causes.clone(),
             avg_fps: "—".to_string(),
             low1_fps: "—".to_string(),
             worst_ms: "—".to_string(),
@@ -557,6 +709,8 @@ fn summary_to_column(summary: &SessionSummary) -> SessionColumn {
         duration: summary.duration_label.clone(),
         dungeons: summary.dungeons.clone(),
         settings: summary.settings.clone(),
+        upload_gc: summary.upload_gc.clone(),
+        spike_causes: summary.spike_causes.clone(),
         avg_fps: format!("{:.1} FPS", summary.avg_fps),
         low1_fps: format!("{:.1} FPS", summary.low1_fps),
         worst_ms: format!("{:.0} ms ({} peak)", summary.worst_avg_ms, summary.worst_peak_ms),
@@ -683,6 +837,18 @@ fn build_markdown_report(
                 old.heap_peak_mb, new.heap_peak_mb, delta.heap_peak
             ));
         }
+        if new.upload_gc != "—" && !new.upload_gc.is_empty() {
+            lines.push(format!(
+                "- Upload / GC: `{}` -> `{}`",
+                old.upload_gc, new.upload_gc
+            ));
+        }
+        if new.spike_causes != "—" && !new.spike_causes.is_empty() {
+            lines.push(format!(
+                "- Spike Causes (>50 ms): `{}` -> `{}`",
+                old.spike_causes, new.spike_causes
+            ));
+        }
         if new.mod_total_ms > 0.0 {
             let breakdown = if new.mod_top_summary.is_empty() {
                 String::new()
@@ -730,6 +896,7 @@ fn compute_delta(old: &SessionSummary, new: &SessionSummary) -> ComparisonDelta 
     };
 
     ComparisonDelta {
+        settings_diff: compute_settings_diff(&old.settings, &new.settings),
         avg_fps,
         avg_fps_state,
         low1_fps,
@@ -744,6 +911,45 @@ fn compute_delta(old: &SessionSummary, new: &SessionSummary) -> ComparisonDelta 
         heap_peak_state,
         mod_impact,
         mod_impact_state,
+    }
+}
+
+pub fn compute_settings_diff(old: &str, new: &str) -> String {
+    let old_trimmed = old.trim();
+    let new_trimmed = new.trim();
+    if old_trimmed == new_trimmed {
+        return "Same".to_string();
+    }
+    let old_parts: Vec<&str> = old_trimmed
+        .split(" · ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let new_parts: Vec<&str> = new_trimmed
+        .split(" · ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut diffs: Vec<String> = Vec::new();
+    for p in &new_parts {
+        if !old_parts.contains(p) {
+            diffs.push(format!("+{p}"));
+        }
+    }
+    for p in &old_parts {
+        if !new_parts.contains(p) {
+            diffs.push(format!("-{p}"));
+        }
+    }
+    if diffs.is_empty() {
+        return "Changed".to_string();
+    }
+    if diffs.len() > 4 {
+        let extra = diffs.len() - 4;
+        format!("{} +{extra}", diffs[..4].join(" · "))
+    } else {
+        diffs.join(" · ")
     }
 }
 
@@ -796,9 +1002,13 @@ fn format_lower_better_delta(
 fn parse_perf_samples(text: &str, dungeon_names: &HashMap<String, String>) -> Vec<PerfSample> {
     let mut out = Vec::new();
     for line in text.lines() {
-        if !line.contains("engine_perf:") && !line.contains("mod game_booster: perf:") {
+        let is_native = line.contains("engine_perf:");
+        if !is_native && !line.contains("mod game_booster: perf:") {
             continue;
         }
+        let elapsed_s = extract_number_before(line, " s,")
+            .map(|v| v.clamp(1.0, 3600.0))
+            .unwrap_or(60.0);
         let Some(avg_fps) = extract_number_before(line, " fps avg") else {
             continue;
         };
@@ -823,14 +1033,19 @@ fn parse_perf_samples(text: &str, dungeon_names: &HashMap<String, String>) -> Ve
         let gc_ms = extract_number_between(line, "gc ", " ms")
             .map(|value| value.round().max(0.0) as u32)
             .unwrap_or(0);
-        let family = extract_zone_token(line).and_then(|raw| {
-            if raw == "TOWN" || raw == "TOWN_SCREEN" || raw == "UNKNOWN" {
-                None
-            } else {
-                Some(dungeon_family_name(&raw, dungeon_names))
-            }
-        });
+        let (logic_hitches, render_hitches, gc_hitches) = parse_spike_counts(line);
+        let raw_zone = extract_zone_token(line).unwrap_or_default();
+        let family = if raw_zone.is_empty()
+            || raw_zone == "TOWN"
+            || raw_zone == "TOWN_SCREEN"
+            || raw_zone == "UNKNOWN"
+        {
+            None
+        } else {
+            Some(dungeon_family_name(&raw_zone, dungeon_names))
+        };
         out.push(PerfSample {
+            elapsed_s,
             avg_fps,
             low1_fps,
             worst_ms,
@@ -838,11 +1053,37 @@ fn parse_perf_samples(text: &str, dungeon_names: &HashMap<String, String>) -> Ve
             hitches_small,
             heap_mb,
             family,
+            raw_zone,
             upload_ms,
             gc_ms,
+            logic_hitches,
+            render_hitches,
+            gc_hitches,
+            is_native,
         });
     }
     out
+}
+
+fn parse_spike_counts(line: &str) -> (u32, u32, u32) {
+    let Some(idx) = line.find("spikes ") else {
+        return (0, 0, 0);
+    };
+    let rest = &line[idx + "spikes ".len()..];
+    let segment = rest.split(',').next().unwrap_or(rest);
+    let mut logic = 0u32;
+    let mut render = 0u32;
+    let mut gc = 0u32;
+    for tok in segment.split_whitespace() {
+        if let Some(v) = tok.strip_prefix("logic=").and_then(|s| s.parse::<u32>().ok()) {
+            logic = v;
+        } else if let Some(v) = tok.strip_prefix("render=").and_then(|s| s.parse::<u32>().ok()) {
+            render = v;
+        } else if let Some(v) = tok.strip_prefix("gc=").and_then(|s| s.parse::<u32>().ok()) {
+            gc = v;
+        }
+    }
+    (logic, render, gc)
 }
 
 /// Summarizes launcher/engine performance settings for a session from its log header or `PerfOptions active:` line.
@@ -1089,6 +1330,7 @@ fn extract_zone_token(line: &str) -> Option<String> {
         || tail.contains("fps")
         || tail.starts_with("upload ")
         || tail.starts_with("gc ")
+        || tail.starts_with("spikes ")
         || tail.contains(')')
     {
         return None;
@@ -1389,7 +1631,9 @@ mod tests {
             id,
             local_time: title.to_string(),
             title: title.to_string(),
-            duration_short: format!("{} min", samples.len()),
+            duration_short: format_duration_sec(
+                samples.iter().map(|s| s.elapsed_s.max(1.0)).sum(),
+            ),
             dungeons_compact: format_dungeon_summary(&dungeon_families, 3),
             dungeons_search: dungeon_families.join(", "),
             settings,
@@ -1529,5 +1773,28 @@ Command: \"Dungeon Rampage Haxe.exe\" --mods-dir mods --preset=Ultra Low --no-fi
         assert!(settings.contains("HighPrio"));
         assert!(!settings.contains("gate_compass"));
         assert!(!settings.contains("weapon_rater"));
+    }
+
+    #[test]
+    fn weights_short_flush_windows_parses_spikes_and_diffs_settings() {
+        let mut names = HashMap::new();
+        names.insert("ICE_CAVES_5".to_string(), "Icewater Caverns 2-2".to_string());
+
+        let log = "\
+[INFO] [t1] engine_perf: 60 s, cpu 100% of a core, main loop 40% busy, 150.0 fps avg, 1% low 30.0 fps, worst 200 ms, 6 hitches >50 ms, 12 small hitches 20-50 ms, 700 MB heap, loading 0 s (0 long frames), upload 80 ms, gc 0 ms, spikes logic=1 render=4 gc=1, ICE_CAVES_5 1
+[INFO] [t2] engine_perf: 6 s, cpu 100% of a core, main loop 40% busy, 260.0 fps avg, 1% low 80.0 fps, worst 40 ms, 0 hitches >50 ms, 2 small hitches 20-50 ms, 710 MB heap, loading 0 s (0 long frames), upload 10 ms, gc 0 ms, spikes logic=0 render=0 gc=0, ICE_CAVES_5 1
+";
+        let entry = sample_catalog_entry(0, "Test", log, &names);
+        assert_eq!(entry.duration_short, "1m 06s");
+        let summary = aggregate_entry_summary(&entry, false, None);
+        assert!((summary.avg_fps - 160.0).abs() < 0.1);
+        assert!((summary.hitches_50_per_min - (6.0 / 1.1)).abs() < 0.1);
+        assert_eq!(summary.spike_causes, "Logic 1 · Render/Present 4 · Auto-GC 1");
+
+        assert_eq!(compute_settings_diff("Ultra Low · Tex 4K", "Ultra Low · Tex 4K"), "Same");
+        let diff = compute_settings_diff("Ultra Low · Tex 4K", "Ultra Low · Tex 2K · Scale 85%");
+        assert!(diff.contains("+Tex 2K"));
+        assert!(diff.contains("+Scale 85%"));
+        assert!(diff.contains("-Tex 4K"));
     }
 }

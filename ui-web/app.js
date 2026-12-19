@@ -577,8 +577,8 @@
     }
 
     // HUD
-    document.getElementById("hudVersion").textContent = `v${state.launcher_version || "0.6.1"} • Obsidian Forge`;
-    document.getElementById("aboutVersion").textContent = state.launcher_version || "0.6.1";
+    document.getElementById("hudVersion").textContent = `v${state.launcher_version || "0.6.4"} • Obsidian Forge`;
+    document.getElementById("aboutVersion").textContent = state.launcher_version || "0.6.4";
     const steamPill = document.getElementById("steamPlayersPill");
     document.getElementById("steamPlayersText").textContent = state.steam_players_count || "Steam";
     steamPill.title = state.steam_players_detail || "";
@@ -767,7 +767,7 @@
     document.getElementById("anNewTitle").textContent = state.analyzer_new_title || "New";
     const metrics = [
       ["Maps / Duration", `${state.analyzer_old_dungeons || "-"} (${state.analyzer_old_duration || "-"})`, `${state.analyzer_new_dungeons || "-"} (${state.analyzer_new_duration || "-"})`, state.analyzer_different_maps ? "Different maps" : "Same maps", 0],
-      ["Settings", state.analyzer_old_settings || "Standard / Default", state.analyzer_new_settings || "Standard / Default", (state.analyzer_old_settings || "") === (state.analyzer_new_settings || "") ? "Same" : "Changed", 0],
+      ["Settings", state.analyzer_old_settings || "Standard / Default", state.analyzer_new_settings || "Standard / Default", state.analyzer_delta_settings || ((state.analyzer_old_settings || "") === (state.analyzer_new_settings || "") ? "Same" : "Changed"), 0],
       ["Avg FPS", state.analyzer_old_avg_fps, state.analyzer_new_avg_fps, state.analyzer_delta_avg_fps, state.analyzer_delta_avg_fps_state],
       ["1% Low FPS", state.analyzer_old_low1_fps, state.analyzer_new_low1_fps, state.analyzer_delta_low1_fps, state.analyzer_delta_low1_fps_state],
       ["Worst Frame", state.analyzer_old_worst_ms, state.analyzer_new_worst_ms, state.analyzer_delta_worst_ms, state.analyzer_delta_worst_ms_state],
@@ -776,6 +776,12 @@
       ["Peak Heap RAM", state.analyzer_old_heap_peak, state.analyzer_new_heap_peak, state.analyzer_delta_heap_peak, state.analyzer_delta_heap_peak_state],
       ["Mod CPU Total", state.analyzer_old_mod_total, state.analyzer_new_mod_total, state.analyzer_delta_mod_impact, state.analyzer_delta_mod_impact_state],
     ];
+    if ((state.analyzer_old_upload_gc && state.analyzer_old_upload_gc !== "—") || (state.analyzer_new_upload_gc && state.analyzer_new_upload_gc !== "—")) {
+      metrics.push(["Upload / GC", state.analyzer_old_upload_gc || "—", state.analyzer_new_upload_gc || "—", "—", 0]);
+    }
+    if ((state.analyzer_old_spikes && state.analyzer_old_spikes !== "—") || (state.analyzer_new_spikes && state.analyzer_new_spikes !== "—")) {
+      metrics.push(["Spike Causes (>50ms)", state.analyzer_old_spikes || "—", state.analyzer_new_spikes || "—", "—", 0]);
+    }
     document.getElementById("analyzerMetricRows").innerHTML = metrics
       .map(([lbl, o, n, d, ds]) => {
         const cls = ds > 0 ? "delta-good" : ds < 0 ? "delta-bad" : "delta-flat";
@@ -790,6 +796,7 @@
     if (hasBrk) {
       brk.innerHTML = `${state.analyzer_old_mod_breakdown ? `<div><strong>OLD:</strong> ${esc(state.analyzer_old_mod_breakdown)}</div>` : ""}${state.analyzer_new_mod_breakdown ? `<div><strong>NEW:</strong> ${esc(state.analyzer_new_mod_breakdown)}</div>` : ""}`;
     }
+    renderAnalyzerChart(state.analyzer_old_chart || [], state.analyzer_new_chart || []);
 
     document.getElementById("analyzerSessionList").innerHTML = (state.analyzer_sessions || [])
       .map((row) => `
@@ -1066,6 +1073,129 @@
 
     renderModals();
   };
+
+  let chartCache = { oldPts: [], newPts: [], xOf: null };
+  function renderAnalyzerChart(oldPts, newPts) {
+    const card = document.getElementById("analyzerChartCard");
+    const canvas = document.getElementById("analyzerChartCanvas");
+    const tip = document.getElementById("analyzerChartTooltip");
+    if (!card || !canvas) return;
+    const hasData = (newPts && newPts.length > 0) || (oldPts && oldPts.length > 0);
+    card.classList.toggle("hidden", !hasData);
+    if (!hasData) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(320, rect.width || card.clientWidth - 36 || 680);
+    const cssH = 190;
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    canvas.style.height = `${cssH}px`;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const padL = 44, padR = 16, padT = 14, padB = 26;
+    const plotW = cssW - padL - padR;
+    const plotH = cssH - padT - padB;
+    const allPts = [...(oldPts || []), ...(newPts || [])];
+    const maxMin = Math.max(1, ...allPts.map((p) => Number(p.minute) || 0));
+    const rawMaxFps = Math.max(60, ...allPts.map((p) => Math.max(Number(p.avg_fps) || 0, Number(p.low1_fps) || 0)));
+    const maxFps = Math.ceil(rawMaxFps / 50) * 50;
+
+    const xOf = (m) => padL + (m / maxMin) * plotW;
+    const yOf = (f) => padT + plotH - (Math.max(0, Math.min(maxFps, f)) / maxFps) * plotH;
+
+    ctx.font = "11px Hack, monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i <= 4; i++) {
+      const f = (maxFps / 4) * i;
+      const y = yOf(f);
+      ctx.strokeStyle = "rgba(255,255,255,0.07)";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(cssW - padR, y); ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,0.45)";
+      ctx.fillText(`${Math.round(f)}`, padL - 7, y);
+    }
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    const xTicks = Math.min(6, Math.max(2, Math.round(maxMin)));
+    for (let i = 0; i <= xTicks; i++) {
+      const m = (maxMin / xTicks) * i;
+      ctx.fillStyle = "rgba(255,255,255,0.42)";
+      ctx.fillText(`${m.toFixed(m < 2 ? 1 : 0)}m`, xOf(m), cssH - padB + 7);
+    }
+
+    const drawSeries = (pts, key, color, width, dash, fill) => {
+      if (!pts || pts.length === 0) return;
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      if (dash) ctx.setLineDash(dash);
+      ctx.beginPath();
+      pts.forEach((p, idx) => {
+        const x = xOf(Number(p.minute) || 0);
+        const y = yOf(Number(p[key]) || 0);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      if (fill && pts.length > 1) {
+        const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+        grad.addColorStop(0, "rgba(240,122,55,0.22)");
+        grad.addColorStop(1, "rgba(240,122,55,0.01)");
+        ctx.lineTo(xOf(Number(pts[pts.length - 1].minute) || 0), padT + plotH);
+        ctx.lineTo(xOf(Number(pts[0].minute) || 0), padT + plotH);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
+      if (pts.length === 1) {
+        ctx.fillStyle = color;
+        ctx.beginPath(); ctx.arc(xOf(Number(pts[0].minute) || 0), yOf(Number(pts[0][key]) || 0), 3.5, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    };
+
+    drawSeries(oldPts, "avg_fps", "rgba(56,189,248,0.8)", 1.75, [5, 4], false);
+    drawSeries(newPts, "avg_fps", "#f07a37", 2.3, null, true);
+    drawSeries(newPts, "low1_fps", "#f2b64a", 1.8, null, false);
+
+    (newPts || []).forEach((p) => {
+      if ((Number(p.hitches) || 0) > 0) {
+        const x = xOf(Number(p.minute) || 0);
+        const y = yOf(Number(p.low1_fps) || 0);
+        ctx.fillStyle = "rgba(255,107,122,0.9)";
+        ctx.beginPath(); ctx.arc(x, y, Math.min(5, 2.5 + Number(p.hitches) * 0.12), 0, Math.PI * 2); ctx.fill();
+      }
+    });
+
+    chartCache = { oldPts: oldPts || [], newPts: newPts || [], xOf };
+    if (!canvas.dataset.bound) {
+      canvas.dataset.bound = "1";
+      canvas.addEventListener("mousemove", (e) => {
+        const pts = chartCache.newPts.length ? chartCache.newPts : chartCache.oldPts;
+        if (!pts.length || !chartCache.xOf) return;
+        const br = canvas.getBoundingClientRect();
+        const mx = e.clientX - br.left;
+        let best = pts[0], bestDist = Infinity;
+        for (const p of pts) {
+          const d = Math.abs(chartCache.xOf(Number(p.minute) || 0) - mx);
+          if (d < bestDist) { bestDist = d; best = p; }
+        }
+        const label = chartCache.newPts.length ? "NEW" : "OLD";
+        tip.innerHTML = `<strong>${label} · ${Number(best.minute).toFixed(1)}m (${esc(best.zone || "Town")})</strong><br/>Avg: <b>${Number(best.avg_fps).toFixed(1)} FPS</b> · 1% Low: <b>${Number(best.low1_fps).toFixed(1)} FPS</b><br/>Worst: ${best.worst_ms} ms · Hitches &gt;50ms: ${best.hitches}`;
+        tip.classList.remove("hidden");
+        const tx = Math.min(br.width - 210, Math.max(8, mx + 12));
+        tip.style.left = `${tx}px`;
+        tip.style.top = `10px`;
+      });
+      canvas.addEventListener("mouseleave", () => tip.classList.add("hidden"));
+    }
+  }
 
   post({ kind: "ready" });
 })();

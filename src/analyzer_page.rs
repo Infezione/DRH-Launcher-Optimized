@@ -7,7 +7,7 @@ use crate::slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
 
 use crate::config::LauncherConfig;
 use crate::session_analyzer::{self, SessionCatalogEntry};
-use crate::{AnalyzerSessionRow, AppWindow};
+use crate::{AnalyzerChartPoint, AnalyzerSessionRow, AppWindow};
 
 struct AnalyzerState {
     install_dir: PathBuf,
@@ -270,6 +270,28 @@ fn apply_state(ui: &AppWindow, state: &mut AnalyzerState) {
     ui.set_analyzer_delta_heap_peak_state(cmp.delta.heap_peak_state);
     ui.set_analyzer_delta_mod_impact(cmp.delta.mod_impact.into());
     ui.set_analyzer_delta_mod_impact_state(cmp.delta.mod_impact_state);
+    ui.set_analyzer_delta_settings(cmp.delta.settings_diff.into());
+    ui.set_analyzer_old_upload_gc(cmp.old.upload_gc.into());
+    ui.set_analyzer_new_upload_gc(cmp.new.upload_gc.into());
+    ui.set_analyzer_old_spikes(cmp.old.spike_causes.into());
+    ui.set_analyzer_new_spikes(cmp.new.spike_causes.into());
+
+    let to_chart = |pts: Vec<session_analyzer::ChartPoint>| -> ModelRc<AnalyzerChartPoint> {
+        let mapped: Vec<AnalyzerChartPoint> = pts
+            .into_iter()
+            .map(|p| AnalyzerChartPoint {
+                minute: p.minute as f32,
+                avg_fps: p.avg_fps as f32,
+                low1_fps: p.low1_fps as f32,
+                hitches: p.hitches as i32,
+                worst_ms: p.worst_ms as i32,
+                zone: p.zone.into(),
+            })
+            .collect();
+        ModelRc::new(VecModel::from(mapped))
+    };
+    ui.set_analyzer_old_chart(to_chart(cmp.old_chart));
+    ui.set_analyzer_new_chart(to_chart(cmp.new_chart));
 
     apply_rows(ui, state);
 }

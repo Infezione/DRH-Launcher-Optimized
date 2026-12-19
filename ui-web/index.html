@@ -24,7 +24,7 @@
         <img src="/assets/icons/drh-icon-256.png" alt="DRH" class="hud-crest" />
         <div>
           <div class="hud-title">DRH Launcher</div>
-          <div class="hud-sub" id="hudVersion">v0.6.1 • Obsidian Forge</div>
+          <div class="hud-sub" id="hudVersion">v0.6.4 • Obsidian Forge</div>
         </div>
       </div>
     </div>
@@ -324,6 +324,22 @@
       <div class="glass-panel verdict-banner" id="analyzerVerdictBox">
         <div class="verdict-text" id="analyzerVerdictText">Select two sessions to compare.</div>
         <span class="tag-pill tag-muted hidden" id="analyzerDiffMapsPill">Different maps</span>
+      </div>
+
+      <div class="glass-panel section-card hidden" id="analyzerChartCard">
+        <div class="chart-head">
+          <h3>FPS &amp; Frame-Spike Timeline</h3>
+          <div class="chart-legend">
+            <span><i class="legend-dot dot-new"></i>NEW Avg</span>
+            <span><i class="legend-dot dot-low"></i>NEW 1% Low</span>
+            <span><i class="legend-dot dot-old"></i>OLD Avg</span>
+            <span><i class="legend-dot dot-hitch"></i>Hitch &gt;50ms</span>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="analyzerChartCanvas" height="190"></canvas>
+          <div class="chart-tooltip hidden" id="analyzerChartTooltip"></div>
+        </div>
       </div>
 
       <div class="glass-panel section-card" id="analyzerTableWrap">

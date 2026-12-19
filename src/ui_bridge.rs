@@ -403,6 +403,16 @@ pub struct AnalyzerSessionRow {
     pub is_new: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct AnalyzerChartPoint {
+    pub minute: f32,
+    pub avg_fps: f32,
+    pub low1_fps: f32,
+    pub hitches: i32,
+    pub worst_ms: i32,
+    pub zone: SharedString,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct VersionEntryView {
     pub title: SharedString,
@@ -874,6 +884,13 @@ pub struct AppState {
     pub analyzer_delta_heap_peak_state: i32,
     pub analyzer_delta_mod_impact: SharedString,
     pub analyzer_delta_mod_impact_state: i32,
+    pub analyzer_delta_settings: SharedString,
+    pub analyzer_old_upload_gc: SharedString,
+    pub analyzer_new_upload_gc: SharedString,
+    pub analyzer_old_spikes: SharedString,
+    pub analyzer_new_spikes: SharedString,
+    pub analyzer_old_chart: ModelRc<AnalyzerChartPoint>,
+    pub analyzer_new_chart: ModelRc<AnalyzerChartPoint>,
     pub selected_mod_title: SharedString,
     pub selected_mod_description: SharedString,
     pub selected_mod_author: SharedString,
@@ -1148,6 +1165,13 @@ impl Default for AppState {
             analyzer_delta_heap_peak_state: 0,
             analyzer_delta_mod_impact: String::new(),
             analyzer_delta_mod_impact_state: 0,
+            analyzer_delta_settings: String::new(),
+            analyzer_old_upload_gc: String::new(),
+            analyzer_new_upload_gc: String::new(),
+            analyzer_old_spikes: String::new(),
+            analyzer_new_spikes: String::new(),
+            analyzer_old_chart: ModelRc::default(),
+            analyzer_new_chart: ModelRc::default(),
             selected_mod_title: "No mod selected".to_string(),
             selected_mod_description: String::new(),
             selected_mod_author: String::new(),
@@ -2219,6 +2243,13 @@ prop_accessors! {
     (get_analyzer_delta_heap_peak_state, set_analyzer_delta_heap_peak_state, analyzer_delta_heap_peak_state, i32),
     (get_analyzer_delta_mod_impact, set_analyzer_delta_mod_impact, analyzer_delta_mod_impact, SharedString),
     (get_analyzer_delta_mod_impact_state, set_analyzer_delta_mod_impact_state, analyzer_delta_mod_impact_state, i32),
+    (get_analyzer_delta_settings, set_analyzer_delta_settings, analyzer_delta_settings, SharedString),
+    (get_analyzer_old_upload_gc, set_analyzer_old_upload_gc, analyzer_old_upload_gc, SharedString),
+    (get_analyzer_new_upload_gc, set_analyzer_new_upload_gc, analyzer_new_upload_gc, SharedString),
+    (get_analyzer_old_spikes, set_analyzer_old_spikes, analyzer_old_spikes, SharedString),
+    (get_analyzer_new_spikes, set_analyzer_new_spikes, analyzer_new_spikes, SharedString),
+    (get_analyzer_old_chart, set_analyzer_old_chart, analyzer_old_chart, ModelRc<AnalyzerChartPoint>),
+    (get_analyzer_new_chart, set_analyzer_new_chart, analyzer_new_chart, ModelRc<AnalyzerChartPoint>),
     (get_selected_mod_title, set_selected_mod_title, selected_mod_title, SharedString),
     (get_selected_mod_description, set_selected_mod_description, selected_mod_description, SharedString),
     (get_selected_mod_author, set_selected_mod_author, selected_mod_author, SharedString),

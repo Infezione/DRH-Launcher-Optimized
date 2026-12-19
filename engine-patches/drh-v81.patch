@@ -1467,15 +1467,36 @@ index 7689a4c..3e0662c 100644
  	}
  
 diff --git a/src/brain/starling/swfConverter/BakedPages.hx b/src/brain/starling/swfConverter/BakedPages.hx
-index 30f29e5..75535f7 100644
+index 30f29e5..309a805 100644
 --- a/src/brain/starling/swfConverter/BakedPages.hx
 +++ b/src/brain/starling/swfConverter/BakedPages.hx
-@@ -92,7 +92,14 @@ class BakedPages {
+@@ -12,6 +12,8 @@ class BakedPages {
+ 
+ 	static var sRenders:Int = 0;
+ 
++	static var sLastCombatUploadMs:Int = 0;
++
+ 	static final sAll:Vector<BakedPages> = new Vector((0 : UInt));
+ 
+ 	static final sSlotPages:Vector<BakedPage> = new Vector((0 : UInt));
+@@ -92,7 +94,26 @@ class BakedPages {
  			_loc2_--;
  		}
  		sRenders = sRenders + 1;
 -		uploadAll();
-+		var maxUploads = (BakeScheduler.fighting && !BakeScheduler.loading)
++		var inCombat = BakeScheduler.fighting && !BakeScheduler.loading;
++		var aggressive = inCombat && (brain.utils.PerfOptions.lowVfx || brain.utils.PerfOptions.crowdBoost);
++		if (aggressive) {
++			var nowMs = flash.Lib.getTimer();
++			if (nowMs - sLastCombatUploadMs < 75) {
++				if (hasAnyDirty() && Starling.current != null) {
++					Starling.current.setRequiresRedraw();
++				}
++				return;
++			}
++			sLastCombatUploadMs = nowMs;
++		}
++		var maxUploads = inCombat
 +			? ((brain.utils.PerfOptions.lowVfx || brain.utils.PerfOptions.crowdBoost) ? 1 : (brain.utils.PerfOptions.gcTune ? 2 : 0))
 +			: 0;
 +		var uploadStart = brain.utils.PerfOptions.perfLog ? haxe.Timer.stamp() : 0.0;
@@ -1486,11 +1507,22 @@ index 30f29e5..75535f7 100644
  	}
  
  	static function retire(page:BakedPage) {
-@@ -100,15 +107,35 @@ class BakedPages {
+@@ -100,15 +121,46 @@ class BakedPages {
  		sRetired.push(page);
  	}
  
 -	public static function uploadAll() {
++	static function hasAnyDirty():Bool {
++		var i = 0;
++		while (i < sAll.length) {
++			if (sAll[i].hasDirtyPages()) {
++				return true;
++			}
++			i++;
++		}
++		return false;
++	}
++
 +	public static function uploadAll(maxUploads:Int = 0) {
 +		var uploaded = 0;
 +		var hitBudget = false;
@@ -1525,7 +1557,7 @@ index 30f29e5..75535f7 100644
  	}
  
  	public static function restoreAll() {
-@@ -254,6 +281,19 @@ class BakedPages {
+@@ -254,6 +306,19 @@ class BakedPages {
  		cell.mPage__Brain_Starling_SwfConverter_BakedCell = null;
  	}
  
@@ -1545,7 +1577,7 @@ index 30f29e5..75535f7 100644
  	public function uploadDirty() {
  		var _loc1_:BakedPage;
  		final __ax4_iter_510 = mPages__Brain_Starling_SwfConverter_BakedPages;
-@@ -266,6 +306,23 @@ class BakedPages {
+@@ -266,6 +331,23 @@ class BakedPages {
  			}
  	}
  
@@ -1891,10 +1923,10 @@ index 0000000..4e981f7
 +}
 diff --git a/src/brain/utils/PerfTelemetry.hx b/src/brain/utils/PerfTelemetry.hx
 new file mode 100644
-index 0000000..1837b48
+index 0000000..da0cce4
 --- /dev/null
 +++ b/src/brain/utils/PerfTelemetry.hx
-@@ -0,0 +1,240 @@
+@@ -0,0 +1,276 @@
 +package brain.utils;
 +
 +import brain.logger.Logger;
@@ -1914,10 +1946,16 @@ index 0000000..1837b48
 +	static var sStartedMs:Float = -1.0;
 +	static var sCpuStart:Float = -1.0;
 +	static var sFrameBeginMs:Float = -1.0;
++	static var sLastExitMs:Float = -1.0;
++	static var sLastFrameLogicMs:Float = 0.0;
++	static var sLastHeapBytes:Float = -1.0;
 +	static var sBusyMs:Float = 0.0;
 +	static var sFrames:Array<Float> = [];
 +	static var sLoadingMs:Float = 0.0;
 +	static var sLoadingHitches:Int = 0;
++	static var sLogicHitches:Int = 0;
++	static var sRenderHitches:Int = 0;
++	static var sAutoGcHitches:Int = 0;
 +	static var sUploadMs:Float = 0.0;
 +	static var sGcMs:Float = 0.0;
 +	static var sZone:String = "UNKNOWN";
@@ -2027,6 +2065,23 @@ index 0000000..1837b48
 +					}
 +				} else {
 +					sFrames.push(gap);
++					#if cpp
++					var curHeap:Float = cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_USAGE);
++					#else
++					var curHeap:Float = 0.0;
++					#end
++					if (gap > 50.0) {
++						var autoGc = sLastHeapBytes >= 0.0 && (sLastHeapBytes - curHeap) > 4.0 * 1048576.0;
++						if (autoGc) {
++							sAutoGcHitches++;
++						} else if (sLastFrameLogicMs > 50.0) {
++							sLogicHitches++;
++						} else {
++							sRenderHitches++;
++						}
++					}
++					sLastHeapBytes = curHeap;
++					sLastFrameLogicMs = 0.0;
 +				}
 +			}
 +		}
@@ -2043,7 +2098,11 @@ index 0000000..1837b48
 +
 +	static function onEndFrame(_:Event):Void {
 +		if (sFrameBeginMs >= 0.0) {
-+			sBusyMs += (haxe.Timer.stamp() * 1000.0) - sFrameBeginMs;
++			var endNow = haxe.Timer.stamp() * 1000.0;
++			var logicMs = endNow - sFrameBeginMs;
++			sBusyMs += logicMs;
++			sLastFrameLogicMs = logicMs;
++			sLastExitMs = endNow;
 +			sFrameBeginMs = -1.0;
 +		}
 +	}
@@ -2115,7 +2174,13 @@ index 0000000..1837b48
 +			+ Math.round(sUploadMs)
 +			+ " ms, gc "
 +			+ Math.round(sGcMs)
-+			+ " ms, "
++			+ " ms, spikes logic="
++			+ sLogicHitches
++			+ " render="
++			+ sRenderHitches
++			+ " gc="
++			+ sAutoGcHitches
++			+ ", "
 +			+ sZone);
 +		resetWindow();
 +	}
@@ -2126,6 +2191,9 @@ index 0000000..1837b48
 +		sFrames.resize(0);
 +		sLoadingMs = 0.0;
 +		sLoadingHitches = 0;
++		sLogicHitches = 0;
++		sRenderHitches = 0;
++		sAutoGcHitches = 0;
 +		sUploadMs = 0.0;
 +		sGcMs = 0.0;
 +		sBusyMs = 0.0;
@@ -2549,7 +2617,7 @@ index 10a7c9d..8292d16 100644
  		}
  		if (mAnimation != null && mWantsToPlay && !mDBFacade.starlingLayerManager.juggler.contains(mAnimation)) {
 diff --git a/src/facade/DBFacade.hx b/src/facade/DBFacade.hx
-index a71b993..ffa0ffd 100644
+index a71b993..fce466a 100644
 --- a/src/facade/DBFacade.hx
 +++ b/src/facade/DBFacade.hx
 @@ -377,6 +377,9 @@ class DBFacade extends Facade {
@@ -2572,6 +2640,21 @@ index a71b993..ffa0ffd 100644
  		LaunchWindowOptions.showWhenReady(stageRef, featureFlags, startInitialLoading);
  	}
  
+@@ -796,6 +802,14 @@ class DBFacade extends Facade {
+ 		mGameMasterJson = gameMasterJson.json;
+ 		gameMaster = new GameMaster(mGameMasterJson, this.splitTests);
+ 		mSecurityGM = gameMaster.securityChecksum;
++		if (brain.utils.PerfOptions.lowVfx && gameMaster != null && gameMaster.buffById != null) {
++			try {
++				var allyFrenzy:gameMasterDictionary.GMBuff = cast gameMaster.buffById.itemFor(35093);
++				if (allyFrenzy != null) {
++					allyFrenzy.VFX = "";
++				}
++			} catch (_:Dynamic) {}
++		}
+ 		mGameMasterJsonLoaded = true;
+ 		var _loc3_ = false;
+ 		var _loc2_:ASObject;
 diff --git a/src/facade/LoadingPrewarm.hx b/src/facade/LoadingPrewarm.hx
 index 7ede035..6cebd37 100644
 --- a/src/facade/LoadingPrewarm.hx
