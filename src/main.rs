@@ -831,6 +831,7 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
         let ui = ui.as_weak();
         let config = Rc::clone(&config);
         let latest_release = Arc::clone(&latest_release);
+        let latest_launcher_update = Arc::clone(&latest_launcher_update);
         let app_shutting_down = Arc::clone(&app_shutting_down);
         let release_source = release_source.clone();
         ui.unwrap().on_check_updates(move || {
@@ -848,6 +849,12 @@ fn run(startup_notice: Option<String>, confirm_mods: bool) -> Result<(), slint::
                 Arc::clone(&app_shutting_down),
                 Arc::clone(&latest_release),
                 release_source.clone(),
+            );
+            start_launcher_update_check(
+                &ui,
+                config.borrow().clone(),
+                Arc::clone(&app_shutting_down),
+                Arc::clone(&latest_launcher_update),
             );
         });
     }

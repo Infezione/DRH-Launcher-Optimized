@@ -190,7 +190,12 @@
       helpPop.classList.add("hidden");
     });
   });
-  document.getElementById("launcherUpdateBtn").addEventListener("click", () => call("launcher_update_action"));
+  let launcherUpdateDismissed = false;
+  document.getElementById("launcherUpdateBtn").addEventListener("click", () => {
+    launcherUpdateDismissed = false;
+    renderModals();
+    call("launcher_update_action");
+  });
 
   // Global error banner
   document.getElementById("globalErrorLogsBtn").addEventListener("click", () => {
@@ -205,7 +210,10 @@
 
   // Home interactions
   document.getElementById("homePlayBtn").addEventListener("click", () => call("install_or_play"));
-  document.getElementById("homeCheckUpdatesBtn").addEventListener("click", () => call("check_updates"));
+  document.getElementById("homeCheckUpdatesBtn").addEventListener("click", () => {
+    launcherUpdateDismissed = false;
+    call("check_updates");
+  });
   document.getElementById("homeNoticeActionBtn").addEventListener("click", () => call("run_home_notice_action"));
   document.getElementById("homeNoticeDismissBtn").addEventListener("click", () => call("dismiss_home_notice"));
   document.getElementById("homeNoticeLinkBtn").addEventListener("click", () => {
@@ -450,6 +458,15 @@
   });
   document.getElementById("replaceVersionCancelBtn").addEventListener("click", () => call("cancel_selected_drh_version_install"));
   document.getElementById("replaceVersionConfirmBtn").addEventListener("click", () => call("install_selected_drh_version"));
+  document.getElementById("launcherUpdateLaterBtn").addEventListener("click", () => {
+    if (!state.launcher_update_action_enabled) return;
+    launcherUpdateDismissed = true;
+    renderModals();
+  });
+  document.getElementById("launcherUpdateNowBtn").addEventListener("click", () => {
+    if (!state.launcher_update_action_enabled) return;
+    call("launcher_update_action");
+  });
 
   // Markdown Renderer
   function renderInlineMarkdown(md) {
@@ -545,13 +562,28 @@
     const confVis = !!state.mod_confirm_visible;
     const elseVis = !!state.mod_elsewhere_visible;
     const replVis = !!state.selected_version_replace_confirmation_visible;
+    if (!state.launcher_update_visible) launcherUpdateDismissed = false;
+    const otherModal = closeVis || discVis || confVis || elseVis || replVis;
+    const updModalVis = Boolean(state.launcher_update_visible) && !launcherUpdateDismissed && !otherModal;
 
     document.getElementById("modalCloseConfirm").classList.toggle("hidden", !closeVis);
     document.getElementById("modalModsDisclosure").classList.toggle("hidden", !discVis);
     document.getElementById("modalModConfirm").classList.toggle("hidden", !confVis);
     document.getElementById("modalModElsewhere").classList.toggle("hidden", !elseVis);
     document.getElementById("modalReplaceVersion").classList.toggle("hidden", !replVis);
-    document.getElementById("modalBackdrop").classList.toggle("hidden", !(closeVis || discVis || confVis || elseVis || replVis));
+    document.getElementById("modalLauncherUpdate").classList.toggle("hidden", !updModalVis);
+    document.getElementById("modalBackdrop").classList.toggle("hidden", !(otherModal || updModalVis));
+
+    const updStatusText = state.launcher_update_status || "A new version of DRH Launcher is ready to install.";
+    const verMatch = updStatusText.match(/DRH Launcher ([^\s]+(?:\s*\([^)]+\))?)/);
+    document.getElementById("launcherUpdateModalBadge").textContent = verMatch ? `v${verMatch[1].replace(/\.$/, "")}` : "New Version";
+    document.getElementById("launcherUpdateModalStatus").textContent = updStatusText;
+    const updBusy = !state.launcher_update_action_enabled;
+    document.getElementById("launcherUpdateModalProgress").classList.toggle("hidden", !updBusy);
+    document.getElementById("launcherUpdateLaterBtn").disabled = updBusy;
+    const updNowBtn = document.getElementById("launcherUpdateNowBtn");
+    updNowBtn.disabled = updBusy;
+    updNowBtn.textContent = state.launcher_update_action_text || "Update and restart";
 
     document.getElementById("closeConfirmError").textContent = state.close_confirmation_error || "";
     document.getElementById("closeCancelBtn").disabled = !!state.close_confirmation_busy;
@@ -594,8 +626,8 @@
     }
 
     // HUD
-    document.getElementById("hudVersion").textContent = `v${state.launcher_version || "0.6.6"} • Obsidian Forge`;
-    document.getElementById("aboutVersion").textContent = state.launcher_version || "0.6.6";
+    document.getElementById("hudVersion").textContent = `v${state.launcher_version || "0.6.7"} • Obsidian Forge`;
+    document.getElementById("aboutVersion").textContent = state.launcher_version || "0.6.7";
     const steamPill = document.getElementById("steamPlayersPill");
     document.getElementById("steamPlayersText").textContent = state.steam_players_count || "Steam";
     steamPill.title = state.steam_players_detail || "";

@@ -24,7 +24,7 @@
         <img src="/assets/icons/drh-icon-256.png" alt="DRH" class="hud-crest" />
         <div>
           <div class="hud-title">DRH Launcher</div>
-          <div class="hud-sub" id="hudVersion">v0.6.6 • Obsidian Forge</div>
+          <div class="hud-sub" id="hudVersion">v0.6.7 • Obsidian Forge</div>
         </div>
       </div>
     </div>
@@ -708,6 +708,22 @@
       <div class="modal-actions">
         <button class="btn btn-glass" id="replaceVersionCancelBtn">Cancel</button>
         <button class="btn btn-warm" id="replaceVersionConfirmBtn">Confirm</button>
+      </div>
+    </div>
+
+    <!-- Launcher Update Available -->
+    <div class="glass-modal hidden" id="modalLauncherUpdate">
+      <div class="tag-row" style="margin-bottom:8px;">
+        <span class="pill pill-ember" id="launcherUpdateModalBadge">Update Available</span>
+      </div>
+      <h3>Launcher Update Available</h3>
+      <p id="launcherUpdateModalStatus">A new version of DRH Launcher is ready to install.</p>
+      <div class="liquid-progress hidden" id="launcherUpdateModalProgress" style="margin:12px 0;">
+        <div class="liquid-progress-fill indeterminate"></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-glass" id="launcherUpdateLaterBtn">Later</button>
+        <button class="btn btn-warm" id="launcherUpdateNowBtn">Update and restart</button>
       </div>
     </div>
   </div>

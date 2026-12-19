@@ -1,4 +1,5 @@
 use cargo_packager_updater::semver::Version;
+use reqwest::header::{CACHE_CONTROL, PRAGMA};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::env;
@@ -6,7 +7,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -78,9 +79,17 @@ pub fn check() -> Result<Option<LauncherUpdate>, String> {
         option_env!("DRHL_UPDATE_ENDPOINT"),
     );
 
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let request_url = cache_busted_url(endpoint, nonce);
+
     let client = build_http_client(Duration::from_secs(15))?;
     let response = client
-        .get(endpoint)
+        .get(&request_url)
+        .header(CACHE_CONTROL, "no-cache")
+        .header(PRAGMA, "no-cache")
         .send()
         .map_err(|error| format!("Could not check launcher updates: {error}"))?;
 
@@ -272,6 +281,11 @@ fn configured_update_endpoint<'a>(
         .unwrap_or(DEFAULT_UPDATE_ENDPOINT)
 }
 
+fn cache_busted_url(url: &str, nonce: u64) -> String {
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}t={nonce}")
+}
+
 fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
     let value = value?.trim();
     if value.is_empty() { None } else { Some(value) }
@@ -327,6 +341,18 @@ mod tests {
                 Some("https://compile.example.test/latest.json"),
             ),
             "https://compile.example.test/latest.json"
+        );
+    }
+
+    #[test]
+    fn cache_busted_url_appends_query_cleanly() {
+        assert_eq!(
+            cache_busted_url("https://example.test/drh-opt-latest.json", 42),
+            "https://example.test/drh-opt-latest.json?t=42"
+        );
+        assert_eq!(
+            cache_busted_url("https://example.test/drh-opt-latest.json?foo=bar", 99),
+            "https://example.test/drh-opt-latest.json?foo=bar&t=99"
         );
     }
 }
