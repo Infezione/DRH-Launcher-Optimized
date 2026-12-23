@@ -1,3 +1,19 @@
+diff --git a/project.xml b/project.xml
+index 4a0c74d..6fe856f 100644
+--- a/project.xml
++++ b/project.xml
+@@ -43,7 +43,10 @@
+ 
+ 	<!-- A null dereference throws, and the game's uncaughtError listener keeps it running like AIR,
+ 	     instead of crashing. Covers mod code too. About 7-8% more CPU in a dungeon. -->
+-	<haxedef name="HXCPP_CHECK_POINTER" />
++	<haxedef name="HXCPP_CATCH_SEGV" if="windows" />
++	<haxedef name="HXCPP_CHECK_POINTER" unless="windows" />
++	<haxedef name="HXCPP_OPTIMIZE_LINK" if="windows" unless="debug" />
++	<haxedef name="openfl_pool_events" />
+ 	<!-- Each throw keeps its native stack, which that listener writes to the log as
+ 	     "Called from <module>.0x<address>": tools/debug/symbolize.py names the functions
+ 	     with the release's symbols. Costs a throw a few microseconds, nothing else. -->
 diff --git a/src-modding/modding/Host.hx b/src-modding/modding/Host.hx
 index 1de65d5..d9ac86f 100644
 --- a/src-modding/modding/Host.hx
@@ -1029,10 +1045,19 @@ index 22ab3e0..6547f71 100644
  				base.addEventListener("error", onUploadError);
  				if (ASCompat.stringAsBool(url)) {
 diff --git a/src/brain/logger/Logger.hx b/src/brain/logger/Logger.hx
-index 16eca82..0f3b273 100644
+index 16eca82..3a374d2 100644
 --- a/src/brain/logger/Logger.hx
 +++ b/src/brain/logger/Logger.hx
-@@ -152,7 +152,7 @@ class Logger {
+@@ -30,6 +30,8 @@ class Logger {
+ 
+ 	static var mListSlashCommands:Array<ASAny>;
+ 
++	static var sErrorCounts:haxe.ds.StringMap<Int> = new haxe.ds.StringMap();
++
+ 	public function new() {}
+ 
+ 	static function emit(message:String) {
+@@ -152,7 +154,7 @@ class Logger {
  	}
  
  	public static function debug(logString:String) {
@@ -1041,7 +1066,7 @@ index 16eca82..0f3b273 100644
  			return;
  		}
  		logString = "[DEBUG] " + getDateString() + logString;
-@@ -164,7 +164,7 @@ class Logger {
+@@ -164,7 +166,7 @@ class Logger {
  	}
  
  	public static function debugch(channel:String, logString:String) {
@@ -1050,6 +1075,44 @@ index 16eca82..0f3b273 100644
  			return;
  		}
  		logString = "[DEBUG] " + getDateString() + logString;
+@@ -224,8 +226,26 @@ class Logger {
+ 	}
+ 
+ 	public static function error(logString:String, originalError:Error = null) {
+-		var _loc5_ = originalError != null ? originalError : new Error(logString);
+-		var _loc4_ = (_loc5_ : ASAny).hasOwnProperty("getStackTrace") ? _loc5_.getStackTrace() : null;
++		var skipStack = false;
++		if (brain.utils.PerfOptions.quietLogs && originalError == null && !Capabilities.isDebugger) {
++			var count = sErrorCounts.exists(logString) ? sErrorCounts.get(logString) + 1 : 1;
++			sErrorCounts.set(logString, count);
++			if (count > 5) {
++				return;
++			}
++			if (count > 1) {
++				skipStack = true;
++				if (count == 5) {
++					logString = logString + " (further repeats suppressed)";
++				}
++			}
++		}
++		var _loc5_:Error = null;
++		var _loc4_:String = null;
++		if (!skipStack) {
++			_loc5_ = originalError != null ? originalError : new Error(logString);
++			_loc4_ = (_loc5_ : ASAny).hasOwnProperty("getStackTrace") ? _loc5_.getStackTrace() : null;
++		}
+ 		var _loc3_ = ASCompat.stringAsBool(_loc4_) ? logString + "\n" + _loc4_ : logString;
+ 		tryErrorCallback(_loc3_);
+ 		logString = "[ERROR] " + getDateString() + _loc3_;
+@@ -234,7 +254,7 @@ class Logger {
+ 		if (mWantConsole) {
+ 			Cc.error(logString);
+ 		}
+-		if (mWantThrowErrors && Capabilities.isDebugger) {
++		if (!skipStack && mWantThrowErrors && Capabilities.isDebugger) {
+ 			displayConsole();
+ 			Cc.minimumPriority = Console.WARN;
+ 			_loc5_.name = "LOGGED " + Std.string(_loc5_.name);
 diff --git a/src/brain/sceneGraph/SceneGraphManager.hx b/src/brain/sceneGraph/SceneGraphManager.hx
 index d1831b8..9c6887a 100644
 --- a/src/brain/sceneGraph/SceneGraphManager.hx
@@ -1696,12 +1759,25 @@ index 0000000..ba676ce
 +		} catch (_:Dynamic) {}
 +	}
 +}
+diff --git a/src/brain/utils/MemoryTracker.hx b/src/brain/utils/MemoryTracker.hx
+index c2cca79..129e584 100644
+--- a/src/brain/utils/MemoryTracker.hx
++++ b/src/brain/utils/MemoryTracker.hx
+@@ -45,7 +45,7 @@ class MemoryTracker {
+ 		return m_stage = s;
+ 	}
+ 
+-	public static function track(obj:ASAny, label:String, category:String = "default") {}
++	public static inline function track(obj:ASAny, label:String, category:String = "default") {}
+ 
+ 	public static function isTracked(obj:ASAny):Bool {
+ 		return ASCompat.dictionaryLookupNeNull(m_tracking, obj);
 diff --git a/src/brain/utils/PerfOptions.hx b/src/brain/utils/PerfOptions.hx
 new file mode 100644
-index 0000000..4e981f7
+index 0000000..a06b55a
 --- /dev/null
 +++ b/src/brain/utils/PerfOptions.hx
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,218 @@
 +package brain.utils;
 +
 +import brain.logger.Logger;
@@ -1859,10 +1935,9 @@ index 0000000..4e981f7
 +		}
 +		sGcApplied = true;
 +		// Defaults are 20 MB working memory and 10 MB free space: with the game's heap that means a collection every
-+		// few frames of a heavy fight. A 256 MB working floor and 64 MB headroom make them rarer, at a cost of at most
-+		// a few dozen MB of RAM.
-+		cpp.vm.Gc.setMinimumWorkingMemory(256 * 1024 * 1024);
-+		cpp.vm.Gc.setMinimumFreeSpace(64 * 1024 * 1024);
++		// few frames of a heavy fight. A 128 MB working floor and 48 MB headroom make them rarer while preventing multi-GB bloat.
++		cpp.vm.Gc.setMinimumWorkingMemory(128 * 1024 * 1024);
++		cpp.vm.Gc.setMinimumFreeSpace(48 * 1024 * 1024);
 +		#end
 +	}
 +
@@ -2203,6 +2278,32 @@ index 0000000..da0cce4
 +		return Math.round(value * 10.0) / 10.0;
 +	}
 +}
+diff --git a/src/brain/workLoop/WorkLoopManager.hx b/src/brain/workLoop/WorkLoopManager.hx
+index 1a6c3b2..83b7179 100644
+--- a/src/brain/workLoop/WorkLoopManager.hx
++++ b/src/brain/workLoop/WorkLoopManager.hx
+@@ -37,8 +37,6 @@ class WorkLoopManager extends Sprite {
+ 		_loc3_.callback = callback;
+ 		mTasks.add(_loc3_);
+ 		mTaskSnapshot = null;
+-		var _loc4_ = ASCompat.stringAsBool(ownerLabel) ? "Task - " + ownerLabel + " every frame" : "Task - every frame task in WorkLoopManager.doEveryFrame()";
+-		MemoryTracker.track(_loc3_, _loc4_, "brain");
+ 		return _loc3_;
+ 	}
+ 
+@@ -56,12 +54,6 @@ class WorkLoopManager extends Sprite {
+ 		_loc6_.dueTime = (ASCompat.floatToInt(mCurrentGameClock.gameTime + _loc6_.delay * 1000) : UInt);
+ 		_loc6_.callback = callback;
+ 		doLaterQueue.enqueue(_loc6_);
+-		var _loc5_ = ASCompat.stringAsBool(ownerLabel) ? "DoLater - " + ownerLabel + " delay=" + delay + "s repeat=" + repeat : "DoLater - delay="
+-			+ delay
+-			+ "s repeat="
+-			+ repeat
+-			+ " in WorkLoopManager.doLater()";
+-		MemoryTracker.track(_loc6_, _loc5_, "brain");
+ 		return _loc6_;
+ 	}
+ 
 diff --git a/src/combat/attack/TimelineFactory.hx b/src/combat/attack/TimelineFactory.hx
 index 6244be6..ae48217 100644
 --- a/src/combat/attack/TimelineFactory.hx
@@ -2253,7 +2354,7 @@ index 6244be6..ae48217 100644
  		var _loc2_ = 0;
  		var _loc3_:ASObject;
 diff --git a/src/distributedObjects/DistributedDungeonFloor.hx b/src/distributedObjects/DistributedDungeonFloor.hx
-index d7d89f6..6dc9603 100644
+index d7d89f6..ac04e28 100644
 --- a/src/distributedObjects/DistributedDungeonFloor.hx
 +++ b/src/distributedObjects/DistributedDungeonFloor.hx
 @@ -251,10 +251,14 @@ class DistributedDungeonFloor extends Floor implements IDistributedDungeonFloor
@@ -2293,12 +2394,12 @@ index d7d89f6..6dc9603 100644
 +		#if cpp
 +		if (brain.utils.PerfOptions.gcTune) {
 +			var gcStart = haxe.Timer.stamp();
-+			var memBytes:Float = cpp.vm.Gc.memInfo(cpp.vm.Gc.MEM_INFO_USAGE);
-+			if (memBytes > 800.0 * 1024 * 1024) {
++			var memBytes:Float = cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_USAGE);
++			if (memBytes > 600.0 * 1024 * 1024) {
 +				brain.assetRepository.AssetRepository.purgeDungeonAssets();
 +				cpp.vm.Gc.run(true);
 +				cpp.vm.Gc.compact();
-+			} else if (memBytes > 500.0 * 1024 * 1024) {
++			} else if (memBytes > 350.0 * 1024 * 1024) {
 +				cpp.vm.Gc.run(true);
 +			} else {
 +				cpp.vm.Gc.run(false);
@@ -2422,7 +2523,7 @@ index db03ae5..df33c14 100644
  		if (mDisposed || mPropView == null) {
  			return false;
 diff --git a/src/effects/EffectManager.hx b/src/effects/EffectManager.hx
-index a6bb140..08ef195 100644
+index a6bb140..d30720e 100644
 --- a/src/effects/EffectManager.hx
 +++ b/src/effects/EffectManager.hx
 @@ -18,6 +18,18 @@ import flash.geom.Vector3D;
@@ -2462,7 +2563,7 @@ index a6bb140..08ef195 100644
  			if (!cast(effect.view, EffectView).isArtLoaded) {
  				effect.destroy();
  			} else {
-@@ -67,6 +82,14 @@ class EffectManager {
+@@ -67,8 +82,15 @@ class EffectManager {
  		if (parentObject == null || !parentObject.hasPosition) {
  			return;
  		}
@@ -2475,9 +2576,11 @@ index a6bb140..08ef195 100644
 +			mLowVfxLastMs.set("lerp:" + className, nowMs);
 +		}
  		var _loc18_ = new LerpEffectGameObject(mDBFacade, atlasPath, className, playRate, (0 : UInt), lerpToActor, lerpSpeed, lerpGlowColor);
- 		MemoryTracker.track(_loc18_, "LerpEffectGameObject \'" + atlasPath + ":" + className + "\' - created in EffectManager.playLerpedEffect()", "pool");
+-		MemoryTracker.track(_loc18_, "LerpEffectGameObject \'" + atlasPath + ":" + className + "\' - created in EffectManager.playLerpedEffect()", "pool");
  		_loc18_.view.root.scaleX = _loc18_.view.root.scaleY = _loc18_.view.root.scaleZ = scale;
-@@ -79,6 +102,36 @@ class EffectManager {
+ 		_loc18_.position = parentObject.position.add(positionOffset);
+ 		_loc18_.layer = SceneGraphManager.getLayerFromName(layerName);
+@@ -79,14 +101,44 @@ class EffectManager {
  	public function playEffect(atlasPath:String, className:String, position:Vector3D, parentObject:FloorObject = null, behindAvatar:Bool = false,
  			scale:Float = 1, rotation:Float = 0, rotationX:Float = 0, rotationY:Float = 0, rotationZ:Float = 0, loop:Bool = false,
  			layerName:String = "sorted", isManaged:Bool = false, playRate:Float = 1, iconInsert:EffectIconInsert = null, fallbackCategory:String = null):UInt {
@@ -2514,8 +2617,8 @@ index a6bb140..08ef195 100644
  		var _loc17_:EffectGameObject = null;
  		var _loc19_:ASFunction = null;
  		if (isManaged) {
-@@ -86,7 +139,8 @@ class EffectManager {
- 			MemoryTracker.track(_loc17_, "EffectGameObject \'" + atlasPath + ":" + className + "\' - created in EffectManager.playEffect()", "pool");
+ 			_loc17_ = new EffectGameObject(mDBFacade, atlasPath, className, playRate, (0 : UInt), iconInsert, fallbackCategory);
+-			MemoryTracker.track(_loc17_, "EffectGameObject \'" + atlasPath + ":" + className + "\' - created in EffectManager.playEffect()", "pool");
  		} else {
  			_loc17_ = ASCompat.reinterpretAs(mDBFacade.effectPool.checkout(mDBFacade, atlasPath, className, iconInsert, playRate), EffectGameObject);
 -			_loc19_ = createPooledEffectRelease(_loc17_, mDBFacade.effectPool, mOutstandingEffects);
@@ -2655,6 +2758,45 @@ index a71b993..fce466a 100644
  		mGameMasterJsonLoaded = true;
  		var _loc3_ = false;
  		var _loc2_:ASObject;
+diff --git a/src/facade/GameMasterLocale.hx b/src/facade/GameMasterLocale.hx
+index 0bc30ad..5458895 100644
+--- a/src/facade/GameMasterLocale.hx
++++ b/src/facade/GameMasterLocale.hx
+@@ -8,6 +8,9 @@ class GameMasterLocale {
+ 
+ 	static var mOverrideStringTable:ASObject;
+ 
++	static var sMissingTables:haxe.ds.StringMap<Bool> = new haxe.ds.StringMap();
++	static var sMissingSubKeys:haxe.ds.StringMap<Bool> = new haxe.ds.StringMap();
++
+ 	public function new() {}
+ 
+ 	public static function loadGameMasterStrings(facade:DBFacade, callback:ASFunction) {
+@@ -40,7 +43,10 @@ class GameMasterLocale {
+ 		}
+ 		var _loc3_:ASObject = mDefaultStringTable.strings[key];
+ 		if (_loc5_ == null && _loc3_ == null) {
+-			Logger.error("GM: Unable to find in the `strings` table a dictionary for key: " + key + " (when looking up subKey: " + subKey + ")");
++			if (!sMissingTables.exists(key)) {
++				sMissingTables.set(key, true);
++				Logger.error("GM: Unable to find in the `strings` table a dictionary for key: " + key + " (when looking up subKey: " + subKey + ")");
++			}
+ 			return "GML:" + key;
+ 		}
+ 		var _loc6_:String = null;
+@@ -62,7 +68,11 @@ class GameMasterLocale {
+ 				+ "`");
+ 		}
+ 		if (_loc4_ == null) {
+-			Logger.error("GM: Default sub string not found: " + key + " subKey: " + subKey);
++			var mk = key + ":" + subKey;
++			if (!sMissingSubKeys.exists(mk)) {
++				sMissingSubKeys.set(mk, true);
++				Logger.error("GM: Default sub string not found: " + key + " subKey: " + subKey);
++			}
+ 			return "GML:" + key;
+ 		}
+ 		return _loc4_;
 diff --git a/src/facade/LoadingPrewarm.hx b/src/facade/LoadingPrewarm.hx
 index 7ede035..6cebd37 100644
 --- a/src/facade/LoadingPrewarm.hx
@@ -2775,6 +2917,45 @@ index 7ede035..6cebd37 100644
  	function addEffect(atlasPath:String, className:String, count:Int) {
  		var _loc5_ = atlasPath + "|" + className;
  		var _loc4_ = ASCompat.coerce(mJobsByKey[_loc5_], PrewarmJob);
+diff --git a/src/facade/Locale.hx b/src/facade/Locale.hx
+index 05db3e8..499c682 100644
+--- a/src/facade/Locale.hx
++++ b/src/facade/Locale.hx
+@@ -14,6 +14,9 @@ class Locale {
+ 
+ 	static var mOverrideStringTable:ASObject;
+ 
++	static var sMissingTables:haxe.ds.StringMap<Bool> = new haxe.ds.StringMap();
++	static var sMissingSubKeys:haxe.ds.StringMap<Bool> = new haxe.ds.StringMap();
++
+ 	static var dbFacade:DBFacade;
+ 
+ 	public static inline final MIN_FONT_SIZE_HIGH_RES = 9;
+@@ -241,7 +244,10 @@ class Locale {
+ 		}
+ 		var _loc3_:ASObject = mDefaultStringTable.strings[key];
+ 		if (_loc5_ == null && _loc3_ == null) {
+-			Logger.error("Unable to find in the `strings` table a dictionary for key: " + key + " (when looking up subKey: " + subKey + ")");
++			if (!sMissingTables.exists(key)) {
++				sMissingTables.set(key, true);
++				Logger.error("Unable to find in the `strings` table a dictionary for key: " + key + " (when looking up subKey: " + subKey + ")");
++			}
+ 			return "mia:" + key;
+ 		}
+ 		var _loc6_:String = null;
+@@ -262,7 +268,11 @@ class Locale {
+ 				+ "`");
+ 		}
+ 		if (_loc4_ == null) {
+-			Logger.error("Default sub string not found: " + key + " subKey: " + subKey);
++			var mk = key + ":" + subKey;
++			if (!sMissingSubKeys.exists(mk)) {
++				sMissingSubKeys.set(mk, true);
++				Logger.error("Default sub string not found: " + key + " subKey: " + subKey);
++			}
+ 			return "mia:" + key;
+ 		}
+ 		return _loc4_;
 diff --git a/src/projectile/StarlingProjectileRenderer.hx b/src/projectile/StarlingProjectileRenderer.hx
 index 72174a7..c2af031 100644
 --- a/src/projectile/StarlingProjectileRenderer.hx
@@ -3314,7 +3495,7 @@ index fe471e5..42a1ce5 100644
  			_loc7_++;
  		}
 diff --git a/src/starling/extensions/animate/styles/ColorTransformStyle.hx b/src/starling/extensions/animate/styles/ColorTransformStyle.hx
-index 2e2e20d..fe5ef90 100644
+index 2e2e20d..ea288aa 100644
 --- a/src/starling/extensions/animate/styles/ColorTransformStyle.hx
 +++ b/src/starling/extensions/animate/styles/ColorTransformStyle.hx
 @@ -23,6 +23,12 @@ class ColorTransformStyle extends MeshStyle {
@@ -3353,10 +3534,215 @@ index 2e2e20d..fe5ef90 100644
  		setVertexDataChanged();
  	}
  
+@@ -281,9 +276,21 @@ private class ColorTransformEffect extends MeshEffect {
+ 
+ 	var _maskDiscard:Bool = false;
+ 
++	var _ct0Off32:Int = 0; var _ct0Fmt:String;
++	var _ct1Off32:Int = 0; var _ct1Fmt:String;
++	var _ct2Off32:Int = 0; var _ct2Fmt:String;
++	var _ct3Off32:Int = 0; var _ct3Fmt:String;
++	var _ct4Off32:Int = 0; var _ct4Fmt:String;
++
+ 	public function new(maskDiscard:Bool = false) {
+ 		super();
+ 		_maskDiscard = maskDiscard;
++		var vf = vertexFormat;
++		_ct0Off32 = vf.getOffsetIn32Bits("colorMul0"); _ct0Fmt = vf.getFormat("colorMul0");
++		_ct1Off32 = vf.getOffsetIn32Bits("colorMul1"); _ct1Fmt = vf.getFormat("colorMul1");
++		_ct2Off32 = vf.getOffsetIn32Bits("colorMul2"); _ct2Fmt = vf.getFormat("colorMul2");
++		_ct3Off32 = vf.getOffsetIn32Bits("colorMul3"); _ct3Fmt = vf.getFormat("colorMul3");
++		_ct4Off32 = vf.getOffsetIn32Bits("colorOffset"); _ct4Fmt = vf.getFormat("colorOffset");
+ 	}
+ 
+ 	override function get_programVariantName():UInt {
+@@ -328,11 +335,11 @@ private class ColorTransformEffect extends MeshEffect {
+ 
+ 	override function beforeDraw(context:Context3D) {
+ 		super.beforeDraw(context);
+-		vertexFormat.setVertexBufferAt(3, vertexBuffer, "colorMul0");
+-		vertexFormat.setVertexBufferAt(4, vertexBuffer, "colorMul1");
+-		vertexFormat.setVertexBufferAt(5, vertexBuffer, "colorMul2");
+-		vertexFormat.setVertexBufferAt(6, vertexBuffer, "colorMul3");
+-		vertexFormat.setVertexBufferAt(7, vertexBuffer, "colorOffset");
++		context.setVertexBufferAt(3, vertexBuffer, _ct0Off32, _ct0Fmt);
++		context.setVertexBufferAt(4, vertexBuffer, _ct1Off32, _ct1Fmt);
++		context.setVertexBufferAt(5, vertexBuffer, _ct2Off32, _ct2Fmt);
++		context.setVertexBufferAt(6, vertexBuffer, _ct3Off32, _ct3Fmt);
++		context.setVertexBufferAt(7, vertexBuffer, _ct4Off32, _ct4Fmt);
+ 		context.setProgramConstantsFromVector("fragment", 0, MIN_COLOR);
+ 		if (_maskDiscard) {
+ 			context.setProgramConstantsFromVector("fragment", 1, MASK_THRESHOLD);
+diff --git a/src/starling/rendering/Effect.hx b/src/starling/rendering/Effect.hx
+index ce05b2b..383ae7f 100644
+--- a/src/starling/rendering/Effect.hx
++++ b/src/starling/rendering/Effect.hx
+@@ -35,10 +35,17 @@ class Effect {
+ 
+ 	var _programBaseName:String;
+ 
++	var _posOffset32:Int = 0;
++
++	var _posFormat:String;
++
+ 	public function new() {
+ 		_mvpMatrix3D = new Matrix3D();
+ 		_programBaseName = ASCompat.getQualifiedClassName(this);
+ 		_restoreList = sRestoreRegistry.add(this, Starling.current.stage3D);
++		var vf = vertexFormat;
++		_posOffset32 = vf.getOffsetIn32Bits("position");
++		_posFormat = vf.getFormat("position");
+ 	}
+ 
+ 	static function restoreEffect(effect:Effect, event:Event) {
+@@ -123,7 +130,7 @@ class Effect {
+ 
+ 	function beforeDraw(context:Context3D) {
+ 		program.activate(context);
+-		vertexFormat.setVertexBufferAt(0, vertexBuffer, "position");
++		context.setVertexBufferAt(0, vertexBuffer, _posOffset32, _posFormat);
+ 		context.setProgramConstantsFromMatrix("vertex", 0, mvpMatrix3D, true);
+ 	}
+ 
+diff --git a/src/starling/rendering/FilterEffect.hx b/src/starling/rendering/FilterEffect.hx
+index abe2f5e..38fbea5 100644
+--- a/src/starling/rendering/FilterEffect.hx
++++ b/src/starling/rendering/FilterEffect.hx
+@@ -16,9 +16,16 @@ class FilterEffect extends Effect {
+ 
+ 	var _textureRepeat:Bool = false;
+ 
++	var _texOffset32:Int = 0;
++
++	var _texFormat:String;
++
+ 	public function new() {
+ 		super();
+ 		_textureSmoothing = Starling.currentDefaultTextureSmoothing;
++		var vf = vertexFormat;
++		_texOffset32 = vf.getOffsetIn32Bits("texCoords");
++		_texFormat = vf.getFormat("texCoords");
+ 	}
+ 
+ 	static function tex(resultReg:String, uvReg:String, sampler:Int, texture:Texture, convertToPmaIfRequired:Bool = true):String {
+@@ -47,7 +54,7 @@ class FilterEffect extends Effect {
+ 			_loc2_ = _textureRepeat && _texture.root.isPotTexture;
+ 			RenderUtil.setSamplerStateAt(0, _texture.mipMapping, _textureSmoothing, _loc2_);
+ 			context.setTextureAt(0, _texture.base);
+-			vertexFormat.setVertexBufferAt(1, vertexBuffer, "texCoords");
++			context.setVertexBufferAt(1, vertexBuffer, _texOffset32, _texFormat);
+ 		}
+ 	}
+ 
+diff --git a/src/starling/rendering/IndexData.hx b/src/starling/rendering/IndexData.hx
+index c164c25..1e0c0ba 100644
+--- a/src/starling/rendering/IndexData.hx
++++ b/src/starling/rendering/IndexData.hx
+@@ -7,6 +7,29 @@ import starling.core.Starling;
+ import starling.errors.MissingContextError;
+ import starling.utils.StringUtil;
+ 
++#if cpp
++@:cppFileCode('
++#include <cstring>
++#include <cstdint>
++namespace {
++static void drh_id_copy_offset(uint8_t* dst, int dstOff, const uint8_t* src, int srcOff, int count, int offset) {
++    if (count <= 0) return;
++    if (offset == 0) {
++        if (dst + dstOff != src + srcOff) {
++            std::memcpy(dst + dstOff, src + srcOff, (size_t)count * 2);
++        }
++        return;
++    }
++    const uint16_t* s = reinterpret_cast<const uint16_t*>(src + srcOff);
++    uint16_t* d = reinterpret_cast<uint16_t*>(dst + dstOff);
++    for (int i = 0; i < count; i++) {
++        d[i] = (uint16_t)(s[i] + offset);
++    }
++}
++}
++')
++#end
++
+ class IndexData {
+ 	static inline final INDEX_SIZE = 2;
+ 
+@@ -125,6 +148,22 @@ class IndexData {
+ 			_loc15_ = _rawData;
+ 			_loc6_ = target._rawData;
+ 		}
++		#if cpp
++		if (numIndices > 0) {
++			var dstBytesNeeded = (targetIndexID + numIndices) * 2;
++			if ((_loc6_.length : Int) < dstBytesNeeded) {
++				_loc6_.length = (dstBytesNeeded : UInt);
++			}
++			var dstData:openfl.utils.ByteArray.ByteArrayData = _loc6_;
++			var srcData:openfl.utils.ByteArray.ByteArrayData = _loc15_;
++			var dstRaw:haxe.io.BytesData = dstData.getData();
++			var srcRaw:haxe.io.BytesData = srcData.getData();
++			var dstOff:Int = targetIndexID * 2;
++			var srcOff:Int = indexID * 2;
++			untyped __cpp__('drh_id_copy_offset(reinterpret_cast<uint8_t*>({0}->GetBase()), {1}, reinterpret_cast<const uint8_t*>({2}->GetBase()), {3}, {4}, {5})',
++				dstRaw, dstOff, srcRaw, srcOff, numIndices, offset);
++		}
++		#else
+ 		_loc6_.position = (targetIndexID * 2 : UInt);
+ 		if (offset == 0) {
+ 			_loc6_.writeBytes(_loc15_, (indexID * 2 : UInt), (numIndices * 2 : UInt));
+@@ -141,6 +180,7 @@ class IndexData {
+ 				_loc6_.writeShort((_loc15_.readUnsignedShort() + offset:Int));
+ 			}
+ 		}
++		#end
+ 	}
+ 
+ 	public function setIndex(indexID:Int, index:UInt) {
+diff --git a/src/starling/rendering/MeshEffect.hx b/src/starling/rendering/MeshEffect.hx
+index eb99a79..b65d05f 100644
+--- a/src/starling/rendering/MeshEffect.hx
++++ b/src/starling/rendering/MeshEffect.hx
+@@ -13,10 +13,17 @@ class MeshEffect extends FilterEffect {
+ 
+ 	var _optimizeIfNotTinted:Bool = false;
+ 
++	var _colOffset32:Int = 0;
++
++	var _colFormat:String;
++
+ 	public function new() {
+ 		super();
+ 		_alpha = 1;
+ 		_optimizeIfNotTinted = ASCompat.getQualifiedClassName(this) == "starling.rendering::MeshEffect";
++		var vf = vertexFormat;
++		_colOffset32 = vf.getOffsetIn32Bits("color");
++		_colFormat = vf.getFormat("color");
+ 	}
+ 
+ 	override function get_programVariantName():UInt {
+@@ -45,7 +52,7 @@ class MeshEffect extends FilterEffect {
+ 		sRenderAlpha[0] = sRenderAlpha[1] = sRenderAlpha[2] = sRenderAlpha[3] = _alpha;
+ 		context.setProgramConstantsFromVector("vertex", 4, sRenderAlpha);
+ 		if (_tinted || _alpha != 1 || !_optimizeIfNotTinted || texture == null) {
+-			vertexFormat.setVertexBufferAt(2, vertexBuffer, "color");
++			context.setVertexBufferAt(2, vertexBuffer, _colOffset32, _colFormat);
+ 		}
+ 	}
+ 
 diff --git a/src/starling/rendering/Painter.hx b/src/starling/rendering/Painter.hx
-index a16ea26..281733d 100644
+index a16ea26..59e3be2 100644
 --- a/src/starling/rendering/Painter.hx
 +++ b/src/starling/rendering/Painter.hx
+@@ -63,7 +63,7 @@ import starling.utils.SystemUtil;
+ 
+ 	var _batchCacheExclusions:Vector<DisplayObject>;
+ 
+-	var _batchTrimInterval:Int = 250;
++	var _batchTrimInterval:Int = 3600;
+ 
+ 	var _batchProcessor:BatchProcessor;
+ 
 @@ -163,9 +163,15 @@ import starling.utils.SystemUtil;
  			_context.configureBackBuffer(ASCompat.floatToInt(viewPort.width), ASCompat.floatToInt(viewPort.height), antiAlias, enableDepthAndStencil,
  				contentScaleFactor != 1, supportBrowserZoom);
@@ -3377,7 +3763,7 @@ index a16ea26..281733d 100644
  
  	public function registerProgram(name:String, program:Program) {
 diff --git a/src/starling/rendering/RenderState.hx b/src/starling/rendering/RenderState.hx
-index d8efccc..1b211a6 100644
+index d8efccc..c512e9a 100644
 --- a/src/starling/rendering/RenderState.hx
 +++ b/src/starling/rendering/RenderState.hx
 @@ -59,18 +59,14 @@ class RenderState {
@@ -3420,8 +3806,18 @@ index d8efccc..1b211a6 100644
  		if (_projectionMatrix3DRev != renderState._projectionMatrix3DRev) {
  			_projectionMatrix3DRev = renderState._projectionMatrix3DRev;
  			_projectionMatrix3D.copyFrom(renderState._projectionMatrix3D);
+@@ -190,6 +193,9 @@ class RenderState {
+ 	@:isVar public var mvpMatrix3D(get, never):Matrix3D;
+ 
+ 	public function get_mvpMatrix3D():Matrix3D {
++		if (_modelviewMatrix3D == null && MatrixUtil.isIdentity(_modelviewMatrix)) {
++			return _projectionMatrix3D;
++		}
+ 		_mvpMatrix3D.copyFrom(_projectionMatrix3D);
+ 		if (_modelviewMatrix3D != null) {
+ 			_mvpMatrix3D.prepend(_modelviewMatrix3D);
 diff --git a/src/starling/rendering/RenderWorkers.hx b/src/starling/rendering/RenderWorkers.hx
-index 884f241..7ac3e68 100644
+index 884f241..950eb95 100644
 --- a/src/starling/rendering/RenderWorkers.hx
 +++ b/src/starling/rendering/RenderWorkers.hx
 @@ -90,11 +90,20 @@ class RenderWorkers {
@@ -3440,7 +3836,7 @@ index 884f241..7ac3e68 100644
 +		if (sSpinFromEnv) {
 +			return;
 +		}
-+		spinMicros = 0;
++		spinMicros = active ? 250 : 0;
 +	}
 +
  	public static var statForks:Int = 0;
@@ -3497,10 +3893,259 @@ index 884f241..7ac3e68 100644
  
  	static function canFork(painter:Painter):Bool {
 diff --git a/src/starling/rendering/VertexData.hx b/src/starling/rendering/VertexData.hx
-index a18207e..da0f12d 100644
+index a18207e..f60ac58 100644
 --- a/src/starling/rendering/VertexData.hx
 +++ b/src/starling/rendering/VertexData.hx
-@@ -132,11 +132,53 @@ class VertexData {
+@@ -16,6 +16,248 @@ import starling.utils.MatrixUtil;
+ import starling.utils.StringUtil;
+ import flash.errors.ArgumentError;
+ 
++#if cpp
++@:cppFileCode('
++#include <cstring>
++#include <cstdint>
++#include <cmath>
++#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
++#include <immintrin.h>
++#ifdef _MSC_VER
++#include <intrin.h>
++#endif
++#define DRH_VD_X86 1
++#else
++#define DRH_VD_X86 0
++#endif
++
++namespace {
++
++#if DRH_VD_X86 && defined(_MSC_VER)
++static inline bool drh_vd_has_avx2() {
++    static const bool sHas = []() -> bool {
++        int info[4] = {0, 0, 0, 0};
++        __cpuid(info, 0);
++        if (info[0] < 7) return false;
++        __cpuid(info, 1);
++        if ((info[2] & (1 << 27)) == 0 || (info[2] & (1 << 28)) == 0) return false;
++        if ((_xgetbv(0) & 0x6ULL) != 0x6ULL) return false;
++        __cpuidex(info, 7, 0);
++        return (info[1] & (1 << 5)) != 0;
++    }();
++    return sHas;
++}
++
++__declspec(noinline) static int drh_vd_transform_avx2(uint8_t* p, int numVerts, int stride, float ma, float mb, float mc, float md, float mtx, float mty) {
++    const __m256 vma = _mm256_set1_ps(ma);
++    const __m256 vmb = _mm256_set1_ps(mb);
++    const __m256 vmc = _mm256_set1_ps(mc);
++    const __m256 vmd = _mm256_set1_ps(md);
++    const __m256 vtx = _mm256_set1_ps(mtx);
++    const __m256 vty = _mm256_set1_ps(mty);
++    int i = 0;
++    for (; i + 8 <= numVerts; i += 8) {
++        float* f0 = reinterpret_cast<float*>(p);
++        float* f1 = reinterpret_cast<float*>(p + stride);
++        float* f2 = reinterpret_cast<float*>(p + stride * 2);
++        float* f3 = reinterpret_cast<float*>(p + stride * 3);
++        float* f4 = reinterpret_cast<float*>(p + stride * 4);
++        float* f5 = reinterpret_cast<float*>(p + stride * 5);
++        float* f6 = reinterpret_cast<float*>(p + stride * 6);
++        float* f7 = reinterpret_cast<float*>(p + stride * 7);
++        __m256 vx = _mm256_setr_ps(f0[0], f1[0], f2[0], f3[0], f4[0], f5[0], f6[0], f7[0]);
++        __m256 vy = _mm256_setr_ps(f0[1], f1[1], f2[1], f3[1], f4[1], f5[1], f6[1], f7[1]);
++        __m256 nx = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(vma, vx), _mm256_mul_ps(vmc, vy)), vtx);
++        __m256 ny = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(vmd, vy), _mm256_mul_ps(vmb, vx)), vty);
++        alignas(32) float rx[8], ry[8];
++        _mm256_store_ps(rx, nx);
++        _mm256_store_ps(ry, ny);
++        f0[0] = rx[0]; f0[1] = ry[0];
++        f1[0] = rx[1]; f1[1] = ry[1];
++        f2[0] = rx[2]; f2[1] = ry[2];
++        f3[0] = rx[3]; f3[1] = ry[3];
++        f4[0] = rx[4]; f4[1] = ry[4];
++        f5[0] = rx[5]; f5[1] = ry[5];
++        f6[0] = rx[6]; f6[1] = ry[6];
++        f7[0] = rx[7]; f7[1] = ry[7];
++        p += stride * 8;
++    }
++    return i;
++}
++#endif
++
++static void drh_vd_transform_points(uint8_t* dst, int startOff, int numVerts, int stride, float ma, float mb, float mc, float md, float mtx, float mty) {
++    if (numVerts <= 0) return;
++    uint8_t* p = dst + startOff;
++    if (ma == 1.0f && mb == 0.0f && mc == 0.0f && md == 1.0f) {
++        if (mtx == 0.0f && mty == 0.0f) return;
++        int i = 0;
++        for (; i + 4 <= numVerts; i += 4) {
++            float* f0 = reinterpret_cast<float*>(p);
++            float* f1 = reinterpret_cast<float*>(p + stride);
++            float* f2 = reinterpret_cast<float*>(p + stride * 2);
++            float* f3 = reinterpret_cast<float*>(p + stride * 3);
++            f0[0] += mtx; f0[1] += mty;
++            f1[0] += mtx; f1[1] += mty;
++            f2[0] += mtx; f2[1] += mty;
++            f3[0] += mtx; f3[1] += mty;
++            p += stride * 4;
++        }
++        for (; i < numVerts; i++) {
++            float* f = reinterpret_cast<float*>(p);
++            f[0] += mtx; f[1] += mty;
++            p += stride;
++        }
++        return;
++    }
++    int i = 0;
++#if DRH_VD_X86
++#ifdef _MSC_VER
++    if (numVerts >= 8 && drh_vd_has_avx2()) {
++        i = drh_vd_transform_avx2(p, numVerts, stride, ma, mb, mc, md, mtx, mty);
++        p += stride * i;
++    }
++#endif
++    const __m128 vma = _mm_set1_ps(ma);
++    const __m128 vmb = _mm_set1_ps(mb);
++    const __m128 vmc = _mm_set1_ps(mc);
++    const __m128 vmd = _mm_set1_ps(md);
++    const __m128 vtx = _mm_set1_ps(mtx);
++    const __m128 vty = _mm_set1_ps(mty);
++    for (; i + 4 <= numVerts; i += 4) {
++        float* f0 = reinterpret_cast<float*>(p);
++        float* f1 = reinterpret_cast<float*>(p + stride);
++        float* f2 = reinterpret_cast<float*>(p + stride * 2);
++        float* f3 = reinterpret_cast<float*>(p + stride * 3);
++        __m128 vx = _mm_setr_ps(f0[0], f1[0], f2[0], f3[0]);
++        __m128 vy = _mm_setr_ps(f0[1], f1[1], f2[1], f3[1]);
++        __m128 nx = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vma, vx), _mm_mul_ps(vmc, vy)), vtx);
++        __m128 ny = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vmd, vy), _mm_mul_ps(vmb, vx)), vty);
++        alignas(16) float rx[4], ry[4];
++        _mm_store_ps(rx, nx);
++        _mm_store_ps(ry, ny);
++        f0[0] = rx[0]; f0[1] = ry[0];
++        f1[0] = rx[1]; f1[1] = ry[1];
++        f2[0] = rx[2]; f2[1] = ry[2];
++        f3[0] = rx[3]; f3[1] = ry[3];
++        p += stride * 4;
++    }
++#endif
++    for (; i < numVerts; i++) {
++        float* f = reinterpret_cast<float*>(p);
++        float vx = f[0], vy = f[1];
++        f[0] = ma * vx + mc * vy + mtx;
++        f[1] = md * vy + mb * vx + mty;
++        p += stride;
++    }
++}
++
++static void drh_vd_copy_transform(uint8_t* dst, int dstOff, const uint8_t* src, int srcOff, int numVerts, int stride, int posOff, bool hasMatrix, float ma, float mb, float mc, float md, float mtx, float mty) {
++    if (numVerts <= 0) return;
++    const size_t copyBytes = (size_t)numVerts * (size_t)stride;
++    if (dst + dstOff != src + srcOff) {
++        std::memcpy(dst + dstOff, src + srcOff, copyBytes);
++    }
++    if (hasMatrix) {
++        drh_vd_transform_points(dst, dstOff + posOff, numVerts, stride, ma, mb, mc, md, mtx, mty);
++    }
++}
++
++static void drh_vd_fill_float(uint8_t* dst, int startOff, int numVerts, int stride, float val) {
++    uint8_t* p = dst + startOff;
++    for (int i = 0; i < numVerts; i++) {
++        *reinterpret_cast<float*>(p) = val;
++        p += stride;
++    }
++}
++
++static void drh_vd_scale_alphas(uint8_t* dst, int startOff, int numVerts, int stride, float factor, bool pma) {
++    if (numVerts <= 0 || factor == 1.0f) return;
++    uint8_t* p = dst + startOff;
++    if (!pma) {
++        if (factor <= 0.0f) {
++            for (int i = 0; i < numVerts; i++, p += stride) p[3] = 0;
++        } else {
++            for (int i = 0; i < numVerts; i++, p += stride) {
++                int na = (int)(p[3] * factor);
++                p[3] = (uint8_t)(na > 255 ? 255 : (na < 0 ? 0 : na));
++            }
++        }
++        return;
++    }
++    if (factor <= 0.0f) {
++        for (int i = 0; i < numVerts; i++, p += stride) {
++            *reinterpret_cast<uint32_t*>(p) = 0u;
++        }
++        return;
++    }
++    if (factor < 1.0f) {
++        const uint32_t f256 = (uint32_t)(factor * 256.0f + 0.5f);
++        for (int i = 0; i < numVerts; i++, p += stride) {
++            p[0] = (uint8_t)(((uint32_t)p[0] * f256 + 128u) >> 8);
++            p[1] = (uint8_t)(((uint32_t)p[1] * f256 + 128u) >> 8);
++            p[2] = (uint8_t)(((uint32_t)p[2] * f256 + 128u) >> 8);
++            p[3] = (uint8_t)(((uint32_t)p[3] * f256 + 128u) >> 8);
++        }
++        return;
++    }
++    for (int i = 0; i < numVerts; i++, p += stride) {
++        uint32_t a = p[3];
++        if (a == 0u) continue;
++        uint32_t na = (uint32_t)(a * factor);
++        if (na > 255u) na = 255u;
++        if (na == a) continue;
++        float s = (float)na / (float)a;
++        uint32_t r = (uint32_t)(p[0] * s); if (r > 255u) r = 255u;
++        uint32_t g = (uint32_t)(p[1] * s); if (g > 255u) g = 255u;
++        uint32_t b = (uint32_t)(p[2] * s); if (b > 255u) b = 255u;
++        p[0] = (uint8_t)r; p[1] = (uint8_t)g; p[2] = (uint8_t)b; p[3] = (uint8_t)na;
++    }
++}
++
++static void drh_vd_colorize(uint8_t* dst, int startOff, int numVerts, int stride, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
++    uint8_t* p = dst + startOff;
++    for (int i = 0; i < numVerts; i++, p += stride) {
++        p[0] = r; p[1] = g; p[2] = b; p[3] = a;
++    }
++}
++
++static void drh_vd_write_ct20(uint8_t* dst, int numVerts, int stride, int off0, int off1, int off2, int off3, int off4,
++    float m0, float m1, float m2, float m3, float o0,
++    float m5, float m6, float m7, float m8, float o1,
++    float m10, float m11, float m12, float m13, float o2,
++    float m15, float m16, float m17, float m18, float o3) {
++    const float v0[4] = {m0, m1, m2, m3};
++    const float v1[4] = {m5, m6, m7, m8};
++    const float v2[4] = {m10, m11, m12, m13};
++    const float v3[4] = {m15, m16, m17, m18};
++    const float v4[4] = {o0, o1, o2, o3};
++    uint8_t* base = dst;
++    for (int i = 0; i < numVerts; i++, base += stride) {
++        std::memcpy(base + off0, v0, 16);
++        std::memcpy(base + off1, v1, 16);
++        std::memcpy(base + off2, v2, 16);
++        std::memcpy(base + off3, v3, 16);
++        std::memcpy(base + off4, v4, 16);
++    }
++}
++
++static void drh_vd_zero_and_fill_white(uint8_t* dst, int oldBytes, int newBytes, int oldVerts, int newVerts, int stride, int colOff, bool hasColor) {
++    if (newBytes > oldBytes) {
++        std::memset(dst + oldBytes, 0, (size_t)(newBytes - oldBytes));
++    }
++    if (hasColor && newVerts > oldVerts) {
++        uint8_t* p = dst + (size_t)oldVerts * (size_t)stride + colOff;
++        for (int i = oldVerts; i < newVerts; i++, p += stride) {
++            *reinterpret_cast<uint32_t*>(p) = 0xFFFFFFFFu;
++        }
++    }
++}
++
++}
++')
++#end
++
+ class VertexData {
+ 	static var sHelperPoint:Point = new Point();
+ 
+@@ -132,11 +374,36 @@ class VertexData {
  			}
  			target._tinted = target._tinted || _tinted;
  			_loc8_ = target._rawData;
@@ -3513,52 +4158,35 @@ index a18207e..da0f12d 100644
 +			var dstData:openfl.utils.ByteArray.ByteArrayData = _loc8_;
 +			var srcData:openfl.utils.ByteArray.ByteArrayData = _rawData;
 +			if (copyLen > 0) {
-+				if ((_loc8_.length : Int) >= dstOff + copyLen) {
-+					dstData.blit(dstOff, srcData, srcOff, copyLen);
-+				} else {
-+					_loc8_.position = (dstOff : UInt);
-+					_loc8_.writeBytes(_rawData, (srcOff : UInt), (copyLen : UInt));
++				if ((_loc8_.length : Int) < dstOff + copyLen) {
++					_loc8_.length = (dstOff + copyLen : UInt);
 +				}
-+			}
- 			if (matrix != null) {
--				_loc11_ = targetVertexID * _vertexSize + _posOffset;
--				_loc9_ = _loc11_ + numVertices * _vertexSize;
-+				var ma = matrix.a;
-+				var mb = matrix.b;
-+				var mc = matrix.c;
-+				var md = matrix.d;
-+				var mtx = matrix.tx;
-+				var mty = matrix.ty;
-+				var pos = dstOff + _posOffset;
-+				var endPos = pos + copyLen;
-+				if (ma == 1 && mb == 0 && mc == 0 && md == 1) {
-+					if (mtx != 0 || mty != 0) {
-+						while (pos < endPos) {
-+							dstData.setFloat(pos, dstData.getFloat(pos) + mtx);
-+							dstData.setFloat(pos + 4, dstData.getFloat(pos + 4) + mty);
-+							pos += _vertexSize;
-+						}
-+					}
-+				} else {
-+					while (pos < endPos) {
-+						var vx = dstData.getFloat(pos);
-+						var vy = dstData.getFloat(pos + 4);
-+						dstData.setFloat(pos, ma * vx + mc * vy + mtx);
-+						dstData.setFloat(pos + 4, md * vy + mb * vx + mty);
-+						pos += _vertexSize;
-+					}
-+				}
++				var dstRaw:haxe.io.BytesData = dstData.getData();
++				var srcRaw:haxe.io.BytesData = srcData.getData();
++				var stride:Int = _vertexSize;
++				var posOff:Int = _posOffset;
++				var hasMat:Bool = matrix != null;
++				var ma:Float = hasMat ? matrix.a : 1.0;
++				var mb:Float = hasMat ? matrix.b : 0.0;
++				var mc:Float = hasMat ? matrix.c : 0.0;
++				var md:Float = hasMat ? matrix.d : 1.0;
++				var mtx:Float = hasMat ? matrix.tx : 0.0;
++				var mty:Float = hasMat ? matrix.ty : 0.0;
++				untyped __cpp__('drh_vd_copy_transform(reinterpret_cast<uint8_t*>({0}->GetBase()), {1}, reinterpret_cast<const uint8_t*>({2}->GetBase()), {3}, {4}, {5}, {6}, {7}, (float){8}, (float){9}, (float){10}, (float){11}, (float){12}, (float){13})',
++					dstRaw, dstOff, srcRaw, srcOff, numVertices, stride, posOff, hasMat, ma, mb, mc, md, mtx, mty);
 +			}
 +			#else
 +			_loc8_.position = (dstOff : UInt);
 +			_loc8_.writeBytes(_rawData, (srcOff : UInt), (copyLen : UInt));
-+			if (matrix != null) {
+ 			if (matrix != null) {
+-				_loc11_ = targetVertexID * _vertexSize + _posOffset;
+-				_loc9_ = _loc11_ + numVertices * _vertexSize;
 +				_loc11_ = dstOff + _posOffset;
 +				_loc9_ = _loc11_ + copyLen;
  				while (_loc11_ < _loc9_) {
  					_loc8_.position = (_loc11_ : UInt);
  					_loc12_ = _loc8_.readFloat();
-@@ -147,6 +189,7 @@ class VertexData {
+@@ -147,6 +414,7 @@ class VertexData {
  					_loc11_ += _vertexSize;
  				}
  			}
@@ -3566,41 +4194,28 @@ index a18207e..da0f12d 100644
  		} else {
  			if (target._numVertices < targetVertexID + numVertices) {
  				target.numVertices = targetVertexID + numVertices;
-@@ -584,6 +627,33 @@ class VertexData {
+@@ -584,6 +852,20 @@ class VertexData {
  		var _loc5_ = attrName == "position" ? _posOffset : getAttribute(attrName).offset;
  		var _loc6_ = vertexID * _vertexSize + _loc5_;
  		var _loc9_ = _loc6_ + numVertices * _vertexSize;
 +		#if cpp
++		if (numVertices <= 0) return;
 +		var raw:openfl.utils.ByteArray.ByteArrayData = _rawData;
-+		var ma = matrix.a;
-+		var mb = matrix.b;
-+		var mc = matrix.c;
-+		var md = matrix.d;
-+		var mtx = matrix.tx;
-+		var mty = matrix.ty;
-+		if (ma == 1 && mb == 0 && mc == 0 && md == 1) {
-+			if (mtx == 0 && mty == 0) {
-+				return;
-+			}
-+			while (_loc6_ < _loc9_) {
-+				raw.setFloat(_loc6_, raw.getFloat(_loc6_) + mtx);
-+				raw.setFloat(_loc6_ + 4, raw.getFloat(_loc6_ + 4) + mty);
-+				_loc6_ += _vertexSize;
-+			}
-+		} else {
-+			while (_loc6_ < _loc9_) {
-+				_loc7_ = raw.getFloat(_loc6_);
-+				_loc8_ = raw.getFloat(_loc6_ + 4);
-+				raw.setFloat(_loc6_, ma * _loc7_ + mc * _loc8_ + mtx);
-+				raw.setFloat(_loc6_ + 4, md * _loc8_ + mb * _loc7_ + mty);
-+				_loc6_ += _vertexSize;
-+			}
-+		}
++		var rawBytes:haxe.io.BytesData = raw.getData();
++		var stride:Int = _vertexSize;
++		var ma:Float = matrix.a;
++		var mb:Float = matrix.b;
++		var mc:Float = matrix.c;
++		var md:Float = matrix.d;
++		var mtx:Float = matrix.tx;
++		var mty:Float = matrix.ty;
++		untyped __cpp__('drh_vd_transform_points(reinterpret_cast<uint8_t*>({0}->GetBase()), {1}, {2}, {3}, (float){4}, (float){5}, (float){6}, (float){7}, (float){8}, (float){9})',
++			rawBytes, _loc6_, numVertices, stride, ma, mb, mc, md, mtx, mty);
 +		#else
  		while (_loc6_ < _loc9_) {
  			_rawData.position = (_loc6_ : UInt);
  			_loc7_ = _rawData.readFloat();
-@@ -593,6 +663,66 @@ class VertexData {
+@@ -593,6 +875,57 @@ class VertexData {
  			_rawData.writeFloat(matrix.d * _loc8_ + matrix.b * _loc7_ + matrix.ty);
  			_loc6_ += _vertexSize;
  		}
@@ -3615,10 +4230,10 @@ index a18207e..da0f12d 100644
 +		var endPos = pos + numVertices * _vertexSize;
 +		#if cpp
 +		var raw:openfl.utils.ByteArray.ByteArrayData = _rawData;
-+		while (pos < endPos) {
-+			raw.setFloat(pos, value);
-+			pos += _vertexSize;
-+		}
++		var rawBytes:haxe.io.BytesData = raw.getData();
++		var stride:Int = _vertexSize;
++		untyped __cpp__('drh_vd_fill_float(reinterpret_cast<uint8_t*>({0}->GetBase()), {1}, {2}, {3}, (float){4})',
++			rawBytes, pos, numVertices, stride, value);
 +		#else
 +		while (pos < endPos) {
 +			_rawData.position = (pos : UInt);
@@ -3638,21 +4253,12 @@ index a18207e..da0f12d 100644
 +		var m10 = m[10]; var m11 = m[11]; var m12 = m[12]; var m13 = m[13]; var o2 = m[14] / 255.0;
 +		var m15 = m[15]; var m16 = m[16]; var m17 = m[17]; var m18 = m[18]; var o3 = m[19] / 255.0;
 +		var raw:openfl.utils.ByteArray.ByteArrayData = _rawData;
-+		var base = 0;
-+		var endBase = _numVertices * _vertexSize;
-+		while (base < endBase) {
-+			var p0 = base + off0;
-+			raw.setFloat(p0, m0); raw.setFloat(p0 + 4, m1); raw.setFloat(p0 + 8, m2); raw.setFloat(p0 + 12, m3);
-+			var p1 = base + off1;
-+			raw.setFloat(p1, m5); raw.setFloat(p1 + 4, m6); raw.setFloat(p1 + 8, m7); raw.setFloat(p1 + 12, m8);
-+			var p2 = base + off2;
-+			raw.setFloat(p2, m10); raw.setFloat(p2 + 4, m11); raw.setFloat(p2 + 8, m12); raw.setFloat(p2 + 12, m13);
-+			var p3 = base + off3;
-+			raw.setFloat(p3, m15); raw.setFloat(p3 + 4, m16); raw.setFloat(p3 + 8, m17); raw.setFloat(p3 + 12, m18);
-+			var p4 = base + off4;
-+			raw.setFloat(p4, o0); raw.setFloat(p4 + 4, o1); raw.setFloat(p4 + 8, o2); raw.setFloat(p4 + 12, o3);
-+			base += _vertexSize;
-+		}
++		var rawBytes:haxe.io.BytesData = raw.getData();
++		var nv:Int = _numVertices;
++		var stride:Int = _vertexSize;
++		untyped __cpp__('drh_vd_write_ct20(reinterpret_cast<uint8_t*>({0}->GetBase()), {1}, {2}, {3}, {4}, {5}, {6}, {7}, (float){8}, (float){9}, (float){10}, (float){11}, (float){12}, (float){13}, (float){14}, (float){15}, (float){16}, (float){17}, (float){18}, (float){19}, (float){20}, (float){21}, (float){22}, (float){23}, (float){24}, (float){25}, (float){26}, (float){27})',
++			rawBytes, nv, stride, off0, off1, off2, off3, off4,
++			m0, m1, m2, m3, o0, m5, m6, m7, m8, o1, m10, m11, m12, m13, o2, m15, m16, m17, m18, o3);
 +		#else
 +		var i = 0;
 +		while (i < _numVertices) {
@@ -3667,8 +4273,109 @@ index a18207e..da0f12d 100644
  	}
  
  	public function translatePoints(attrName:String, deltaX:Float, deltaY:Float, vertexID:Int = 0, numVertices:Int = -1) {
+@@ -626,10 +959,21 @@ class VertexData {
+ 		if (numVertices < 0 || vertexID + numVertices > _numVertices) {
+ 			numVertices = _numVertices - vertexID;
+ 		}
++		if (numVertices <= 0) {
++			return;
++		}
+ 		_tinted = true;
+-		_rawData.endian = "bigEndian";
+ 		var _loc6_ = attrName == "color" ? _colOffset : getAttribute(attrName).offset;
+ 		var _loc7_ = vertexID * _vertexSize + _loc6_;
++		#if cpp
++		var raw:openfl.utils.ByteArray.ByteArrayData = _rawData;
++		var rawBytes:haxe.io.BytesData = raw.getData();
++		var stride:Int = _vertexSize;
++		var pma:Bool = _premultipliedAlpha;
++		untyped __cpp__('drh_vd_scale_alphas(reinterpret_cast<uint8_t*>({0}->GetBase()), {1}, {2}, {3}, (float){4}, {5})',
++			rawBytes, _loc7_, numVertices, stride, factor, pma);
++		#else
++		_rawData.endian = "bigEndian";
+ 		_loc9_ = 0;
+ 		while (_loc9_ < numVertices) {
+ 			_loc10_ = _loc7_ + 3;
+@@ -653,6 +997,7 @@ class VertexData {
+ 			_loc9_++;
+ 		}
+ 		_rawData.endian = "littleEndian";
++		#end
+ 	}
+ 
+ 	public function colorize(attrName:String = "color", color:UInt = (16777215 : UInt), alpha:Float = 1, vertexID:Int = 0, numVertices:Int = -1) {
+@@ -676,6 +1021,18 @@ class VertexData {
+ 		if (_premultipliedAlpha && alpha != 1) {
+ 			_loc6_ = premultiplyAlpha(_loc6_);
+ 		}
++		#if cpp
++		if (numVertices <= 0) return;
++		var raw:openfl.utils.ByteArray.ByteArrayData = _rawData;
++		var rawBytes:haxe.io.BytesData = raw.getData();
++		var stride:Int = _vertexSize;
++		var cr:Int = ((_loc6_ : Int) >> 24) & 0xFF;
++		var cg:Int = ((_loc6_ : Int) >> 16) & 0xFF;
++		var cb:Int = ((_loc6_ : Int) >> 8) & 0xFF;
++		var ca:Int = (_loc6_ : Int) & 0xFF;
++		untyped __cpp__('drh_vd_colorize(reinterpret_cast<uint8_t*>({0}->GetBase()), {1}, {2}, {3}, (uint8_t){4}, (uint8_t){5}, (uint8_t){6}, (uint8_t){7})',
++			rawBytes, _loc8_, numVertices, stride, cr, cg, cb, ca);
++		#else
+ 		_rawData.position = (vertexID * _vertexSize + _loc7_ : UInt);
+ 		_rawData.endian = "bigEndian";
+ 		_rawData.writeUnsignedInt(_loc6_);
+@@ -685,6 +1042,7 @@ class VertexData {
+ 			_loc8_ += _vertexSize;
+ 		}
+ 		_rawData.endian = "littleEndian";
++		#end
+ 	}
+ 
+ 	public function getFormat(attrName:String):String {
+@@ -765,6 +1123,34 @@ class VertexData {
+ 		if (value > _numVertices) {
+ 			_loc2_ = _numVertices * vertexSize;
+ 			_loc3_ = value * _vertexSize;
++			#if cpp
++			var curLen:Int = (_rawData.length : Int);
++			if (curLen < _loc3_) {
++				_rawData.length = (_loc3_ : UInt);
++				curLen = _loc3_;
++			}
++			var raw:openfl.utils.ByteArray.ByteArrayData = _rawData;
++			var rawBytes:haxe.io.BytesData = raw.getData();
++			var stride:Int = _vertexSize;
++			var oldV:Int = _numVertices;
++			var zeroEnd:Int = curLen;
++			var hasColAttr = false;
++			_loc5_ = 0;
++			while (_loc5_ < _numAttributes) {
++				_loc7_ = _attributes[_loc5_];
++				if (_loc7_.isColor) {
++					hasColAttr = true;
++					untyped __cpp__('drh_vd_zero_and_fill_white(reinterpret_cast<uint8_t*>({0}->GetBase()), {1}, {2}, {3}, {4}, {5}, {6}, true)',
++						rawBytes, _loc2_, zeroEnd, oldV, value, stride, _loc7_.offset);
++					zeroEnd = _loc2_;
++				}
++				_loc5_++;
++			}
++			if (!hasColAttr && zeroEnd > _loc2_) {
++				untyped __cpp__('drh_vd_zero_and_fill_white(reinterpret_cast<uint8_t*>({0}->GetBase()), {1}, {2}, {3}, {4}, {5}, 0, false)',
++					rawBytes, _loc2_, zeroEnd, oldV, value, stride);
++			}
++			#else
+ 			if (_rawData.length > (_loc2_ : UInt)) {
+ 				_rawData.position = (_loc2_ : UInt);
+ 				while (_rawData.bytesAvailable != 0) {
+@@ -789,6 +1175,7 @@ class VertexData {
+ 				}
+ 				_loc5_++;
+ 			}
++			#end
+ 		}
+ 		if (value == 0) {
+ 			_tinted = false;
 diff --git a/src/starling/styles/MultiAtlasStyle.hx b/src/starling/styles/MultiAtlasStyle.hx
-index 1b0497d..9de6604 100644
+index 1b0497d..563616f 100644
 --- a/src/starling/styles/MultiAtlasStyle.hx
 +++ b/src/starling/styles/MultiAtlasStyle.hx
 @@ -21,6 +21,8 @@ class MultiAtlasStyle extends MeshStyle {
@@ -3707,6 +4414,31 @@ index 1b0497d..9de6604 100644
  	}
  
  	override public function get_vertexFormat():VertexDataFormat {
+@@ -130,8 +135,15 @@ class MultiAtlasEffect extends MeshEffect {
+ 		values;
+ 	};
+ 
++	var _texIdxOffset32:Int = 0;
++
++	var _texIdxFormat:String;
++
+ 	public function new() {
+ 		super();
++		var vf = vertexFormat;
++		_texIdxOffset32 = vf.getOffsetIn32Bits("texture");
++		_texIdxFormat = vf.getFormat("texture");
+ 	}
+ 
+ 	override function get_programVariantName():UInt {
+@@ -172,7 +184,7 @@ class MultiAtlasEffect extends MeshEffect {
+ 				RenderUtil.setSamplerStateAt(i + 1, extraRoots[i].mipMapping, textureSmoothing, textureRepeat);
+ 				context.setTextureAt(i + 1, extraRoots[i].base);
+ 			}
+-			vertexFormat.setVertexBufferAt(3, vertexBuffer, "texture");
++			context.setVertexBufferAt(3, vertexBuffer, _texIdxOffset32, _texIdxFormat);
+ 			context.setProgramConstantsFromVector("fragment", 0, thresholds, (count + 4) >> 2);
+ 		}
+ 	}
 diff --git a/src/starling/textures/ConcreteTexture.hx b/src/starling/textures/ConcreteTexture.hx
 index 5de2668..69148f5 100644
 --- a/src/starling/textures/ConcreteTexture.hx
@@ -3779,10 +4511,10 @@ index 26f3fca..90864e0 100644
  
  	public static function prependTranslation(matrix:Matrix, tx:Float, ty:Float) {
 diff --git a/src/stateMachine/mainStateMachine/TownState.hx b/src/stateMachine/mainStateMachine/TownState.hx
-index 6119abb..2188c3c 100644
+index 6119abb..7fd056f 100644
 --- a/src/stateMachine/mainStateMachine/TownState.hx
 +++ b/src/stateMachine/mainStateMachine/TownState.hx
-@@ -73,6 +73,10 @@ class TownState extends State {
+@@ -73,6 +73,20 @@ class TownState extends State {
  	override public function enterState() {
  		Logger.debug("MAIN STATE MACHINE TRANSITION -- ENTERING TOWN STATE");
  		super.enterState();
@@ -3790,10 +4522,20 @@ index 6119abb..2188c3c 100644
 +		brain.utils.PerfTelemetry.onTownEnter();
 +		#end
 +		brain.utils.MemoryCleanup.onTransitionCleanup(mDBFacade);
++		#if cpp
++		if (brain.utils.PerfOptions.gcTune) {
++			var memBytes:Float = cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_USAGE);
++			if (memBytes > 450.0 * 1024 * 1024) {
++				var gcStart = haxe.Timer.stamp();
++				cpp.vm.Gc.run(true);
++				brain.utils.PerfTelemetry.addGcMs((haxe.Timer.stamp() - gcStart) * 1000.0);
++			}
++		}
++		#end
  		LoadingPrewarm.cancelAll();
  		mDBFacade.dbAccountInfo.setPresenceTask("TOWN");
  		mDBFacade.steamAchievementsHelper.unlockOwnedHeroes(mDBFacade.dbAccountInfo.inventoryInfo.avatars);
-@@ -86,6 +90,9 @@ class TownState extends State {
+@@ -86,6 +100,9 @@ class TownState extends State {
  	}
  
  	override public function exitState() {

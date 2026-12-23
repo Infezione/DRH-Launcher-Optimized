@@ -1,0 +1,18 @@
+diff --git a/steamwrap/helpers/Loader.hx b/steamwrap/helpers/Loader.hx
+index ce72903..480ac37 100644
+--- a/steamwrap/helpers/Loader.hx
++++ b/steamwrap/helpers/Loader.hx
+@@ -52,8 +52,12 @@ class Loader
+ 				loadErrors.push(Std.string(e));
+ 			}
+ 		}
++		var logged = false;
+ 		return function() {
+-			trace('Error: $name is not loaded.');
++			if (!logged) {
++				logged = true;
++				trace('Error: $name is not loaded.');
++			}
+ 			return null;
+ 		};
+ 	}

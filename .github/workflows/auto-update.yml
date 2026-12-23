@@ -195,11 +195,12 @@ jobs:
             submodules/swf \
             submodules/air-compat
 
-          echo "Applying V8.1 engine optimization patches..."
+          echo "Applying V9.0 engine optimization patches..."
           git apply ../engine-patches/drh-v81.patch || git apply --3way ../engine-patches/drh-v81.patch
           git -C submodules/openfl apply ../../../engine-patches/openfl.patch
           git -C submodules/ax4 apply ../../../engine-patches/ax4.patch
           git -C submodules/libhxcpp apply ../../../engine-patches/libhxcpp.patch
+          git -C submodules/SteamWrap apply ../../../engine-patches/steamwrap.patch
 
       - name: Setup Haxelib & native cache
         if: steps.engine-cache.outputs.cache-hit != 'true' || needs.check.outputs.rebuild_engine == 'true'
@@ -355,7 +356,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $relTag = "v$env:NEXT_VERSION-$env:DRH_TAG"
           $title = "DRH Launcher $env:NEXT_VERSION (DRH $env:DRH_TAG Optimized)"
-          $notes = "Automated build for Dungeon Rampage Haxe $env:DRH_TAG + V8.1 optimizations + Auto-Updater."
+          $notes = "Automated build for Dungeon Rampage Haxe $env:DRH_TAG + V9.0 optimizations + Auto-Updater."
           $ErrorActionPreference = "Continue"
           gh release view $relTag --repo $env:GITHUB_REPOSITORY *> $null
           $exists = ($LASTEXITCODE -eq 0)

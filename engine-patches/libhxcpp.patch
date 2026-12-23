@@ -1,5 +1,5 @@
 diff --git a/src/hx/gc/Immix.cpp b/src/hx/gc/Immix.cpp
-index 2379898c..7645dd09 100644
+index 2379898c..8b4ead38 100644
 --- a/src/hx/gc/Immix.cpp
 +++ b/src/hx/gc/Immix.cpp
 @@ -7132,11 +7132,14 @@ public:
@@ -30,12 +30,46 @@ index 2379898c..7645dd09 100644
        double after_gen = filled_ratio + (1.0-filled_ratio)*mGenerationalRetainEstimate;
  
        if (after_gen<0.75)
-@@ -7169,7 +7172,7 @@ public:
+@@ -7169,7 +7172,9 @@ public:
        if (!generational)
        {
           mLargeSinceFull = 0;
 -         mLargeFullBudget = std::max((mRowsInUse<<IMMIX_LINE_BITS) + mLargeAllocated, sLargeAllocSpaceFloor);
-+         mLargeFullBudget = std::max(((size_t)mRowsInUse<<IMMIX_LINE_BITS) + mLargeAllocated, sLargeAllocSpaceFloor);
++         size_t liveFootprint = ((size_t)mRowsInUse<<IMMIX_LINE_BITS) + mLargeAllocated;
++         size_t largeBudget = std::min(liveFootprint / 2, (size_t)192 * 1024 * 1024);
++         mLargeFullBudget = std::max(largeBudget, sLargeAllocSpaceFloor);
        }
        else if (mLargeSinceFull > mLargeFullBudget)
           sGcMode = gcmFull;
+diff --git a/toolchain/msvc-toolchain.xml b/toolchain/msvc-toolchain.xml
+index 05ef6c61..124f1aa0 100644
+--- a/toolchain/msvc-toolchain.xml
++++ b/toolchain/msvc-toolchain.xml
+@@ -107,6 +107,9 @@
+   <!-- standard optimization flags -->
+   <flag value="-Od" if="debug" tag="optim-std" />
+   <flag value="-O2" unless="debug" tag="optim-std" />
++  <flag value="-Oi" unless="debug" tag="optim-std" />
++  <flag value="-Ot" unless="debug" tag="optim-std" />
++  <flag value="-Gw" unless="debug" tag="optim-std" />
+   <section if="HXCPP_DEBUG_LINK">
+      <flag value="-Zi" unless="HXCPP_COMPILE_CACHE" tag="optim-std" />
+      <flag value="-Z7" if="HXCPP_COMPILE_CACHE" tag="optim-std" />
+@@ -128,7 +131,7 @@
+   <flag value="-GL" if="HXCPP_OPTIMIZE_LINK || HXCPP_LTCG_INCREMENTAL" unless="debug"/>
+ 
+   <flag value="-FS" if="HXCPP_FORCE_PDB_SERVER" />
+-  <flag value="-Oy-"/>
++  <flag value="-Oy-" unless="HXCPP_M64"/>
+   <flag value="-c"/>
+   <flag value="-EHa" if="HXCPP_CATCH_SEGV" />
+   <flag value="-EHs" unless="HXCPP_CATCH_SEGV || winrt"/>
+@@ -202,7 +205,7 @@
+   <flag value="-machine:${MACHINE}"/>
+   <flag value="-debug" if="HXCPP_DEBUG_LINK||HXCPP_PDB_FILE" unless="HXCPP_FAST_LINK"/>
+   <flag value="-debug:fastlink" if="HXCPP_FAST_LINK HXCPP_DEBUG_LINK"/>
+-  <flag value="-OPT:REF,ICF" if="HXCPP_PDB_FILE"/>
++  <flag value="-OPT:REF,ICF" unless="debug"/>
+   <flag value="-map:${HXCPP_MAP_FILE}" if="HXCPP_MAP_FILE" />
+   <flag value="-pdb:${HXCPP_PDB_FILE}" if="HXCPP_PDB_FILE" />
+   <flag value="-INCREMENTAL:NO" if="HXCPP_PDB_FILE" />
