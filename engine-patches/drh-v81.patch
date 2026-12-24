@@ -1,15 +1,3 @@
-diff --git a/project.xml b/project.xml
-index 4a0c74d..dfaae2d 100644
---- a/project.xml
-+++ b/project.xml
-@@ -44,6 +44,7 @@
- 	<!-- A null dereference throws, and the game's uncaughtError listener keeps it running like AIR,
- 	     instead of crashing. Covers mod code too. About 7-8% more CPU in a dungeon. -->
- 	<haxedef name="HXCPP_CHECK_POINTER" />
-+	<haxedef name="HXCPP_OPTIMIZE_LINK" if="windows" unless="debug" />
- 	<!-- Each throw keeps its native stack, which that listener writes to the log as
- 	     "Called from <module>.0x<address>": tools/debug/symbolize.py names the functions
- 	     with the release's symbols. Costs a throw a few microseconds, nothing else. -->
 diff --git a/src-modding/modding/Host.hx b/src-modding/modding/Host.hx
 index 1de65d5..d9ac86f 100644
 --- a/src-modding/modding/Host.hx

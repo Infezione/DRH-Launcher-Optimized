@@ -42,7 +42,7 @@ index 2379898c..8b4ead38 100644
        else if (mLargeSinceFull > mLargeFullBudget)
           sGcMode = gcmFull;
 diff --git a/toolchain/msvc-toolchain.xml b/toolchain/msvc-toolchain.xml
-index 05ef6c61..124f1aa0 100644
+index 05ef6c61..5c82e205 100644
 --- a/toolchain/msvc-toolchain.xml
 +++ b/toolchain/msvc-toolchain.xml
 @@ -107,6 +107,9 @@
@@ -64,12 +64,13 @@ index 05ef6c61..124f1aa0 100644
    <flag value="-c"/>
    <flag value="-EHa" if="HXCPP_CATCH_SEGV" />
    <flag value="-EHs" unless="HXCPP_CATCH_SEGV || winrt"/>
-@@ -202,7 +205,7 @@
+@@ -202,7 +205,8 @@
    <flag value="-machine:${MACHINE}"/>
    <flag value="-debug" if="HXCPP_DEBUG_LINK||HXCPP_PDB_FILE" unless="HXCPP_FAST_LINK"/>
    <flag value="-debug:fastlink" if="HXCPP_FAST_LINK HXCPP_DEBUG_LINK"/>
 -  <flag value="-OPT:REF,ICF" if="HXCPP_PDB_FILE"/>
 +  <flag value="-OPT:REF,ICF" unless="debug"/>
++  <flag value="-STACK:8388608"/>
    <flag value="-map:${HXCPP_MAP_FILE}" if="HXCPP_MAP_FILE" />
    <flag value="-pdb:${HXCPP_PDB_FILE}" if="HXCPP_PDB_FILE" />
    <flag value="-INCREMENTAL:NO" if="HXCPP_PDB_FILE" />
