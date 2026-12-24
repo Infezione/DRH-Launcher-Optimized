@@ -356,7 +356,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $relTag = "v$env:NEXT_VERSION-$env:DRH_TAG"
           $title = "DRH Launcher $env:NEXT_VERSION (DRH $env:DRH_TAG Optimized)"
-          $notes = "Automated build for Dungeon Rampage Haxe $env:DRH_TAG + V9.0 optimizations + Auto-Updater."
+          $notes = "Automated build for Dungeon Rampage Haxe $env:DRH_TAG + V9.1 hotfix optimizations + Auto-Updater."
           $ErrorActionPreference = "Continue"
           gh release view $relTag --repo $env:GITHUB_REPOSITORY *> $null
           $exists = ($LASTEXITCODE -eq 0)

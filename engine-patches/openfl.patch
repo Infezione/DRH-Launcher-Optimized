@@ -1,38 +1,5 @@
-diff --git a/src/openfl/display/OpenGLRenderer.hx b/src/openfl/display/OpenGLRenderer.hx
-index 29ea7cc4a..905aae65c 100644
---- a/src/openfl/display/OpenGLRenderer.hx
-+++ b/src/openfl/display/OpenGLRenderer.hx
-@@ -391,7 +391,7 @@ class OpenGLRenderer extends DisplayObjectRenderer
- 	**/
- 	public function setViewport():Void
- 	{
--		__gl.viewport(__offsetX, __offsetY, __displayWidth, __displayHeight);
-+		__context3D.__setGLViewport(__offsetX, __offsetY, __displayWidth, __displayHeight);
- 	}
- 
- 	/**
-diff --git a/src/openfl/display/Shader.hx b/src/openfl/display/Shader.hx
-index 8f335f3aa..9700bde6a 100644
---- a/src/openfl/display/Shader.hx
-+++ b/src/openfl/display/Shader.hx
-@@ -375,6 +375,7 @@ class Shader
- 
- 	@:noCompletion private function __disable():Void
- 	{
-+		if (__context != null) __context.__invalidateVertexAttribCache();
- 		if (program != null)
- 		{
- 			__disableGL();
-@@ -421,6 +422,7 @@ class Shader
- 
- 	@:noCompletion private function __enable():Void
- 	{
-+		if (__context != null) __context.__invalidateVertexAttribCache();
- 		__init();
- 
- 		if (program != null)
 diff --git a/src/openfl/display3D/Context3D.hx b/src/openfl/display3D/Context3D.hx
-index f11de8d98..865715335 100644
+index f11de8d98..96edf3c50 100644
 --- a/src/openfl/display3D/Context3D.hx
 +++ b/src/openfl/display3D/Context3D.hx
 @@ -264,9 +264,13 @@ import lime.math.Vector2;
@@ -83,317 +50,7 @@ index f11de8d98..865715335 100644
  
  			__backBufferPixelRatio = pixelRatio;
  			__backBufferAntiAlias = antiAlias;
-@@ -1414,10 +1424,11 @@ import lime.math.Vector2;
- 	**/
- 	public function setProgram(program:Program3D):Void
- 	{
-+		var sameProgram = (__state.program == program && __state.shader == null);
- 		__state.program = program;
- 		__state.shader = null; // TODO: Merge this logic
- 
--		if (program != null)
-+		if (!sameProgram && program != null)
- 		{
- 			for (i in 0...program.__samplerStates.length)
- 			{
-@@ -1865,6 +1876,10 @@ import lime.math.Vector2;
- 		// }
- 
- 		__state.textures[sampler] = texture;
-+		if (sampler > __state.__maxTextureSlotSet)
-+		{
-+			__state.__maxTextureSlotSet = sampler;
-+		}
- 	}
- 
- 	/**
-@@ -1919,40 +1934,214 @@ import lime.math.Vector2;
- 	**/
- 	public function setVertexBufferAt(index:Int, buffer:VertexBuffer3D, bufferOffset:Int = 0, format:Context3DVertexBufferFormat = FLOAT_4):Void
- 	{
--		if (index < 0) return;
-+		if (index < 0 || index >= 16) return;
- 
--		if (buffer == null)
-+		if (__state.shader != null)
- 		{
--			gl.disableVertexAttribArray(index);
--			__bindGLArrayBuffer(null);
-+			__invalidateVertexAttribCache();
-+
-+			if (buffer == null)
-+			{
-+				gl.disableVertexAttribArray(index);
-+				__bindGLArrayBuffer(null);
-+				return;
-+			}
-+
-+			__bindGLArrayBuffer(buffer.__id);
-+			gl.enableVertexAttribArray(index);
-+
-+			var byteOffset = bufferOffset * 4;
-+
-+			switch (format)
-+			{
-+				case BYTES_4:
-+					gl.vertexAttribPointer(index, 4, gl.UNSIGNED_BYTE, true, buffer.__stride, byteOffset);
-+
-+				case FLOAT_4:
-+					gl.vertexAttribPointer(index, 4, gl.FLOAT, false, buffer.__stride, byteOffset);
-+
-+				case FLOAT_3:
-+					gl.vertexAttribPointer(index, 3, gl.FLOAT, false, buffer.__stride, byteOffset);
-+
-+				case FLOAT_2:
-+					gl.vertexAttribPointer(index, 2, gl.FLOAT, false, buffer.__stride, byteOffset);
-+
-+				case FLOAT_1:
-+					gl.vertexAttribPointer(index, 1, gl.FLOAT, false, buffer.__stride, byteOffset);
-+
-+				default:
-+					throw new IllegalOperationError();
-+			}
- 			return;
- 		}
- 
--		__bindGLArrayBuffer(buffer.__id);
--		gl.enableVertexAttribArray(index);
-+		__state.__vbBuffers[index] = buffer;
-+		__state.__vbOffsets[index] = bufferOffset;
-+		__state.__vbFormats[index] = format;
-+		if (index > __state.__vbMaxSlot)
-+		{
-+			__state.__vbMaxSlot = index;
-+		}
-+	}
- 
--		var byteOffset = bufferOffset * 4;
-+	@:noCompletion private inline function __setActiveTextureUnit(unit:Int):Void
-+	{
-+		if (#if openfl_disable_context_cache true #else __contextState.__activeTextureUnit != unit #end)
-+		{
-+			gl.activeTexture(gl.TEXTURE0 + unit);
-+			__contextState.__activeTextureUnit = unit;
-+		}
-+	}
- 
--		switch (format)
-+	@:noCompletion private function __onTextureDisposed(texture:GLTexture):Void
-+	{
-+		if (texture == null) return;
-+		for (i in 0...32)
- 		{
--			case BYTES_4:
--				gl.vertexAttribPointer(index, 4, gl.UNSIGNED_BYTE, true, buffer.__stride, byteOffset);
-+			if (__contextState.__boundTextures2D[i] == texture)
-+			{
-+				__contextState.__boundTextures2D[i] = null;
-+			}
-+			if (__contextState.__boundTexturesCube[i] == texture)
-+			{
-+				__contextState.__boundTexturesCube[i] = null;
-+			}
-+		}
-+		if (__contextState.__currentGLTexture2D == texture) __contextState.__currentGLTexture2D = null;
-+		if (__contextState.__currentGLTextureCubeMap == texture) __contextState.__currentGLTextureCubeMap = null;
-+	}
- 
--			case FLOAT_4:
--				gl.vertexAttribPointer(index, 4, gl.FLOAT, false, buffer.__stride, byteOffset);
-+	@:noCompletion private function __onBufferDisposed(buffer:GLBuffer):Void
-+	{
-+		if (buffer == null) return;
-+		if (__contextState.__currentGLArrayBuffer == buffer)
-+		{
-+			__contextState.__currentGLArrayBuffer = null;
-+		}
-+		if (__contextState.__currentGLElementArrayBuffer == buffer)
-+		{
-+			__contextState.__currentGLElementArrayBuffer = null;
-+		}
-+		var invalidated = false;
-+		for (i in 0...16)
-+		{
-+			if (__contextState.__glVbBufferIds[i] == buffer)
-+			{
-+				__contextState.__glVbBufferIds[i] = null;
-+				__contextState.__glVbByteOffsets[i] = -1;
-+				invalidated = true;
-+			}
-+		}
-+		if (invalidated)
-+		{
-+			__contextState.__vbCacheValid = false;
-+		}
-+	}
- 
--			case FLOAT_3:
--				gl.vertexAttribPointer(index, 3, gl.FLOAT, false, buffer.__stride, byteOffset);
-+	@:noCompletion private function __invalidateVertexAttribCache():Void
-+	{
-+		__contextState.__vbCacheValid = false;
-+		for (i in 0...16)
-+		{
-+			__contextState.__glVbBufferIds[i] = null;
-+			__contextState.__glVbByteOffsets[i] = -1;
-+		}
-+	}
- 
--			case FLOAT_2:
--				gl.vertexAttribPointer(index, 2, gl.FLOAT, false, buffer.__stride, byteOffset);
-+	@:noCompletion private function __setGLViewport(x:Int, y:Int, width:Int, height:Int):Void
-+	{
-+		if (#if openfl_disable_context_cache true #else __contextState.__viewportX != x
-+			|| __contextState.__viewportY != y
-+			|| __contextState.__viewportW != width
-+			|| __contextState.__viewportH != height #end)
-+		{
-+			gl.viewport(x, y, width, height);
-+			__contextState.__viewportX = x;
-+			__contextState.__viewportY = y;
-+			__contextState.__viewportW = width;
-+			__contextState.__viewportH = height;
-+		}
-+	}
- 
--			case FLOAT_1:
--				gl.vertexAttribPointer(index, 1, gl.FLOAT, false, buffer.__stride, byteOffset);
-+	@:noCompletion private function __flushGLVertexBuffers():Void
-+	{
-+		if (__state.shader != null) return;
- 
--			default:
--				throw new IllegalOperationError();
-+		var forceAll = #if openfl_disable_context_cache true #else !__contextState.__vbCacheValid #end;
-+		var maxSlot = forceAll ? 15 : __state.__vbMaxSlot;
-+		if (maxSlot < 0)
-+		{
-+			__contextState.__vbCacheValid = true;
-+			return;
- 		}
-+
-+		for (i in 0...(maxSlot + 1))
-+		{
-+			var buf = __state.__vbBuffers[i];
-+			var bit = 1 << i;
-+			var wasEnabled = (__contextState.__glVbEnabledMask & bit) != 0;
-+
-+			if (buf == null)
-+			{
-+				if (forceAll || wasEnabled)
-+				{
-+					gl.disableVertexAttribArray(i);
-+					__contextState.__glVbEnabledMask &= ~bit;
-+					__contextState.__glVbBufferIds[i] = null;
-+					__contextState.__glVbByteOffsets[i] = -1;
-+				}
-+			}
-+			else
-+			{
-+				var glBuf = buf.__id;
-+				var byteOffset = __state.__vbOffsets[i] * 4;
-+				var stride = buf.__stride;
-+				var fmt = __state.__vbFormats[i];
-+
-+				if (forceAll || !wasEnabled)
-+				{
-+					gl.enableVertexAttribArray(i);
-+					__contextState.__glVbEnabledMask |= bit;
-+				}
-+
-+				if (forceAll
-+					|| __contextState.__glVbBufferIds[i] != glBuf
-+					|| __contextState.__glVbByteOffsets[i] != byteOffset
-+					|| __contextState.__glVbStrides[i] != stride
-+					|| __contextState.__glVbFormats[i] != fmt)
-+				{
-+					__bindGLArrayBuffer(glBuf);
-+
-+					switch (fmt)
-+					{
-+						case BYTES_4:
-+							gl.vertexAttribPointer(i, 4, gl.UNSIGNED_BYTE, true, stride, byteOffset);
-+
-+						case FLOAT_4:
-+							gl.vertexAttribPointer(i, 4, gl.FLOAT, false, stride, byteOffset);
-+
-+						case FLOAT_3:
-+							gl.vertexAttribPointer(i, 3, gl.FLOAT, false, stride, byteOffset);
-+
-+						case FLOAT_2:
-+							gl.vertexAttribPointer(i, 2, gl.FLOAT, false, stride, byteOffset);
-+
-+						case FLOAT_1:
-+							gl.vertexAttribPointer(i, 1, gl.FLOAT, false, stride, byteOffset);
-+
-+						default:
-+							throw new IllegalOperationError();
-+					}
-+
-+					__contextState.__glVbBufferIds[i] = glBuf;
-+					__contextState.__glVbByteOffsets[i] = byteOffset;
-+					__contextState.__glVbStrides[i] = stride;
-+					__contextState.__glVbFormats[i] = fmt;
-+				}
-+			}
-+		}
-+
-+		__contextState.__vbCacheValid = true;
- 	}
- 
- 	@:noCompletion private function __bindGLArrayBuffer(buffer:GLBuffer):Void
-@@ -1984,26 +2173,36 @@ import lime.math.Vector2;
- 
- 	@:noCompletion private function __bindGLTexture2D(texture:GLTexture):Void
- 	{
--		// TODO: Need to consider activeTexture ID
--
--		// if (#if openfl_disable_context_cache true #else __contextState.__currentGLTexture2D != texture #end) {
--
--		gl.bindTexture(gl.TEXTURE_2D, texture);
--		__contextState.__currentGLTexture2D = texture;
-+		var unit = __contextState.__activeTextureUnit;
-+		if (unit < 0)
-+		{
-+			__setActiveTextureUnit(0);
-+			unit = 0;
-+		}
- 
--		// }
-+		if (#if openfl_disable_context_cache true #else __contextState.__boundTextures2D[unit] != texture #end)
-+		{
-+			gl.bindTexture(gl.TEXTURE_2D, texture);
-+			__contextState.__boundTextures2D[unit] = texture;
-+			__contextState.__currentGLTexture2D = texture;
-+		}
- 	}
- 
- 	@:noCompletion private function __bindGLTextureCubeMap(texture:GLTexture):Void
- 	{
--		// TODO: Need to consider activeTexture ID
--
--		// if (#if openfl_disable_context_cache true #else __contextState.__currentGLTextureCubeMap != texture #end) {
--
--		gl.bindTexture(gl.TEXTURE_CUBE_MAP, texture);
--		__contextState.__currentGLTextureCubeMap = texture;
-+		var unit = __contextState.__activeTextureUnit;
-+		if (unit < 0)
-+		{
-+			__setActiveTextureUnit(0);
-+			unit = 0;
-+		}
- 
--		// }
-+		if (#if openfl_disable_context_cache true #else __contextState.__boundTexturesCube[unit] != texture #end)
-+		{
-+			gl.bindTexture(gl.TEXTURE_CUBE_MAP, texture);
-+			__contextState.__boundTexturesCube[unit] = texture;
-+			__contextState.__currentGLTextureCubeMap = texture;
-+		}
- 	}
- 
- 	@:noCompletion private function __changeMemoryUsage(delta:Int):Void
-@@ -2026,6 +2225,7 @@ import lime.math.Vector2;
+@@ -2026,6 +2036,7 @@ import lime.math.Vector2;
  		__backBufferTexture = null;
  		__context = null;
  		__renderStage3DProgram = null;
@@ -401,199 +58,17 @@ index f11de8d98..865715335 100644
  		__fragmentConstants = null;
  		__frontBufferTexture = null;
  		__positionScale = null;
-@@ -2066,6 +2266,7 @@ import lime.math.Vector2;
- 	@:noCompletion private function __flushGL():Void
- 	{
- 		__flushGLProgram();
-+		__flushGLVertexBuffers();
- 		__flushGLFramebuffer();
- 		__flushGLViewport();
- 
-@@ -2258,6 +2459,7 @@ import lime.math.Vector2;
- 			}
- 
- 			__contextState.shader = shader;
-+			__invalidateVertexAttribCache();
- 		}
- 
- 		if (#if openfl_disable_context_cache true #else __contextState.program != program #end)
-@@ -2363,67 +2565,77 @@ import lime.math.Vector2;
- 
- 	@:noCompletion private function __flushGLTextures():Void
- 	{
--		var sampler = 0;
-+		var maxSlot = __state.__maxTextureSlotSet + 1;
-+		if (maxSlot > __state.textures.length)
-+		{
-+			maxSlot = __state.textures.length;
-+		}
-+
- 		var texture:TextureBase;
- 		var samplerState:SamplerState;
- 
--		for (i in 0...__state.textures.length)
-+		for (i in 0...maxSlot)
- 		{
- 			texture = __state.textures[i];
--			samplerState = __state.samplerStates[i];
--			if (samplerState == null)
--			{
--				__state.samplerStates[i] = new SamplerState();
--				samplerState = __state.samplerStates[i];
--			}
--
--			gl.activeTexture(gl.TEXTURE0 + sampler);
- 
- 			if (texture != null)
- 			{
--				// if (#if openfl_disable_context_cache true #else texture != __contextState.textures[i] #end) {
--
--				// TODO: Cleaner approach?
-+				var glTex = texture.__getTexture();
- 				if (texture.__textureTarget == gl.TEXTURE_2D)
- 				{
--					__bindGLTexture2D(texture.__getTexture());
-+					if (#if openfl_disable_context_cache true #else __contextState.__boundTextures2D[i] != glTex #end)
-+					{
-+						__setActiveTextureUnit(i);
-+						__bindGLTexture2D(glTex);
-+					}
- 				}
- 				else
- 				{
--					__bindGLTextureCubeMap(texture.__getTexture());
-+					if (#if openfl_disable_context_cache true #else __contextState.__boundTexturesCube[i] != glTex #end)
-+					{
-+						__setActiveTextureUnit(i);
-+						__bindGLTextureCubeMap(glTex);
-+					}
- 				}
- 
--				#if (desktop && !html5)
--				// TODO: Cache?
--				gl.enable(gl.TEXTURE_2D);
--				#end
--
- 				__contextState.textures[i] = texture;
- 
--				// }
-+				samplerState = __state.samplerStates[i];
-+				if (samplerState == null)
-+				{
-+					__state.samplerStates[i] = new SamplerState();
-+					samplerState = __state.samplerStates[i];
-+				}
- 
--				texture.__setSamplerState(samplerState);
-+				if (!samplerState.equals(texture.__samplerState))
-+				{
-+					__setActiveTextureUnit(i);
-+					texture.__setSamplerState(samplerState);
-+				}
- 			}
- 			else
- 			{
--				__bindGLTexture2D(null);
-+				if (__contextState.__boundTextures2D[i] != null)
-+				{
-+					__setActiveTextureUnit(i);
-+					__bindGLTexture2D(null);
-+					__contextState.textures[i] = null;
-+				}
- 			}
--
--			sampler++;
- 		}
- 
- 		// separate alpha textures (for ETC1) are bound last, to the units after the program's
- 		// samplers, so that binding the textures above never replaces them
--		if (__state.program != null && __state.program.__format == AGAL)
-+		if (__state.program != null && __state.program.__format == AGAL && !__state.program.__agalAlphaSamplerUniforms.isEmpty())
- 		{
--			for (i in 0...__state.textures.length)
-+			for (i in 0...maxSlot)
- 			{
- 				var alphaSampler = __state.program.__agalAlphaSamplers[i];
--				if (alphaSampler == null || !__state.samplerStates[i].textureAlpha) continue;
-+				if (alphaSampler == null || __state.samplerStates[i] == null || !__state.samplerStates[i].textureAlpha) continue;
- 
- 				texture = __state.textures[i];
- 				samplerState = __state.samplerStates[i];
--				gl.activeTexture(gl.TEXTURE0 + alphaSampler.regIndex);
-+				__setActiveTextureUnit(alphaSampler.regIndex);
- 
- 				if (texture != null && texture.__alphaTexture != null)
- 				{
-@@ -2438,11 +2650,6 @@ import lime.math.Vector2;
- 
- 					texture.__alphaTexture.__setSamplerState(samplerState);
- 					gl.uniform1i(__state.program.__agalAlphaSamplerEnabled[i].location, 1);
--
--					#if (desktop && !html5)
--					// TODO: Cache?
--					gl.enable(gl.TEXTURE_2D);
--					#end
- 				}
- 				else
- 				{
-@@ -2458,8 +2665,6 @@ import lime.math.Vector2;
- 
- 	@:noCompletion private function __flushGLViewport():Void
- 	{
--		// TODO: Cache
--
- 		if (__state.renderToTexture == null)
- 		{
- 			if (__stage.context3D == this)
-@@ -2475,11 +2680,11 @@ import lime.math.Vector2;
- 				#end
- 				var x = __stage3D == null ? 0 : Std.int(__stage3D.x);
- 				var y = Std.int((__stage.window.height * __stage.window.scale) - scaledBackBufferHeight - (__stage3D == null ? 0 : __stage3D.y));
--				gl.viewport(x, y, scaledBackBufferWidth, scaledBackBufferHeight);
-+				__setGLViewport(x, y, scaledBackBufferWidth, scaledBackBufferHeight);
- 			}
- 			else
- 			{
--				gl.viewport(0, 0, backBufferWidth, backBufferHeight);
-+				__setGLViewport(0, 0, backBufferWidth, backBufferHeight);
- 			}
- 		}
- 		else
-@@ -2506,7 +2711,7 @@ import lime.math.Vector2;
- 				height = cubeTexture.__size;
- 			}
- 
--			gl.viewport(0, 0, width, height);
-+			__setGLViewport(0, 0, width, height);
- 		}
- 	}
- 
-@@ -2600,19 +2805,39 @@ import lime.math.Vector2;
+@@ -2600,19 +2611,39 @@ import lime.math.Vector2;
  		{
  			// if (!__stage.__renderer.__cleared) __stage.__renderer.__clear ();
  
 -			if (__renderStage3DProgram == null)
 +			var program:Program3D;
 +			if (context.__renderScale > 0.49 && context.__renderScale < 0.999)
-+			{
-+				if (__renderStage3DLinearProgram == null)
-+				{
-+					var vertexAssembler = new AGALMiniAssembler();
-+					vertexAssembler.assemble(Context3DProgramType.VERTEX, "m44 op, va0, vc0\n" + "mov v0, va1");
-+
-+					var fragmentAssembler = new AGALMiniAssembler();
-+					fragmentAssembler.assemble(Context3DProgramType.FRAGMENT, "tex ft1, v0, fs0 <2d,linear,nomip>\n" + "mov oc, ft1");
-+
-+					__renderStage3DLinearProgram = createProgram();
-+					__renderStage3DLinearProgram.upload(vertexAssembler.agalcode, fragmentAssembler.agalcode);
-+				}
-+				program = __renderStage3DLinearProgram;
-+			}
-+			else
  			{
 -				var vertexAssembler = new AGALMiniAssembler();
 -				vertexAssembler.assemble(Context3DProgramType.VERTEX, "m44 op, va0, vc0\n" + "mov v0, va1");
-+				if (__renderStage3DProgram == null)
++				if (__renderStage3DLinearProgram == null)
 +				{
 +					var vertexAssembler = new AGALMiniAssembler();
 +					vertexAssembler.assemble(Context3DProgramType.VERTEX, "m44 op, va0, vc0\n" + "mov v0, va1");
@@ -601,10 +76,25 @@ index f11de8d98..865715335 100644
 -				var fragmentAssembler = new AGALMiniAssembler();
 -				fragmentAssembler.assemble(Context3DProgramType.FRAGMENT, "tex ft1, v0, fs0 <2d,nearest,nomip>\n" + "mov oc, ft1");
 +					var fragmentAssembler = new AGALMiniAssembler();
-+					fragmentAssembler.assemble(Context3DProgramType.FRAGMENT, "tex ft1, v0, fs0 <2d,nearest,nomip>\n" + "mov oc, ft1");
++					fragmentAssembler.assemble(Context3DProgramType.FRAGMENT, "tex ft1, v0, fs0 <2d,linear,nomip>\n" + "mov oc, ft1");
  
 -				__renderStage3DProgram = createProgram();
 -				__renderStage3DProgram.upload(vertexAssembler.agalcode, fragmentAssembler.agalcode);
++					__renderStage3DLinearProgram = createProgram();
++					__renderStage3DLinearProgram.upload(vertexAssembler.agalcode, fragmentAssembler.agalcode);
++				}
++				program = __renderStage3DLinearProgram;
++			}
++			else
++			{
++				if (__renderStage3DProgram == null)
++				{
++					var vertexAssembler = new AGALMiniAssembler();
++					vertexAssembler.assemble(Context3DProgramType.VERTEX, "m44 op, va0, vc0\n" + "mov v0, va1");
++
++					var fragmentAssembler = new AGALMiniAssembler();
++					fragmentAssembler.assemble(Context3DProgramType.FRAGMENT, "tex ft1, v0, fs0 <2d,nearest,nomip>\n" + "mov oc, ft1");
++
 +					__renderStage3DProgram = createProgram();
 +					__renderStage3DProgram.upload(vertexAssembler.agalcode, fragmentAssembler.agalcode);
 +				}
@@ -617,7 +107,7 @@ index f11de8d98..865715335 100644
  			setBlendFactors(ONE, ZERO);
  			setColorMask(true, true, true, true);
 diff --git a/src/openfl/display3D/IndexBuffer3D.hx b/src/openfl/display3D/IndexBuffer3D.hx
-index e87565020..093c344b6 100644
+index e87565020..6b9e7b101 100644
 --- a/src/openfl/display3D/IndexBuffer3D.hx
 +++ b/src/openfl/display3D/IndexBuffer3D.hx
 @@ -6,6 +6,10 @@ import openfl.utils._internal.ArrayBufferView;
@@ -631,22 +121,17 @@ index e87565020..093c344b6 100644
  
  /**
  	IndexBuffer3D is used to represent lists of vertex indices comprising graphic elements
-@@ -34,6 +38,14 @@ import openfl.Vector;
+@@ -34,6 +38,9 @@ import openfl.Vector;
  	@:noCompletion private var __numIndices:Int;
  	@:noCompletion private var __tempUInt16Array:UInt16Array;
  	@:noCompletion private var __usage:Int;
-+	@:noCompletion private var __ringIds:Array<GLBuffer>;
-+	@:noCompletion private var __ringCaps:Array<Int>;
-+	@:noCompletion private var __ringIndex:Int = 0;
-+	@:noCompletion private var __uploadCount:Int = 0;
-+	@:noCompletion private var __allocatedBytes:Int = 0;
 +	#if lime
 +	@:noCompletion private var __bytePointer:BytePointer;
 +	#end
  
  	@:noCompletion private function new(context3D:Context3D, numIndices:Int, bufferUsage:Context3DBufferUsage)
  	{
-@@ -47,6 +59,9 @@ import openfl.Vector;
+@@ -47,6 +54,9 @@ import openfl.Vector;
  
  		__memoryUsage = __numIndices * 2;
  		__context.__changeMemoryUsage(__memoryUsage);
@@ -656,119 +141,51 @@ index e87565020..093c344b6 100644
  	}
  
  	/**
-@@ -56,7 +71,25 @@ import openfl.Vector;
- 	public function dispose():Void
- 	{
- 		var gl = __context.gl;
--		gl.deleteBuffer(__id);
-+		if (__ringIds != null)
-+		{
-+			for (b in __ringIds)
-+			{
-+				if (b != null)
-+				{
-+					__context.__onBufferDisposed(b);
-+					gl.deleteBuffer(b);
-+				}
-+			}
-+			__ringIds = null;
-+			__ringCaps = null;
-+		}
-+		else if (__id != null)
-+		{
-+			__context.__onBufferDisposed(__id);
-+			gl.deleteBuffer(__id);
-+		}
-+		__id = null;
- 
- 		__context.__changeMemoryUsage(-__memoryUsage);
- 		__memoryUsage = 0;
-@@ -84,12 +117,60 @@ import openfl.Vector;
+@@ -84,7 +94,21 @@ import openfl.Vector;
  	**/
  	public function uploadFromByteArray(data:ByteArray, byteArrayOffset:Int, startOffset:Int, count:Int):Void
  	{
 -		#if lime
 +		#if (lime && !js && !html5)
++		if (startOffset == 0)
++		{
++			var byteLength = count * 2;
++			if (byteLength <= 0) return;
++			__bytePointer.set(data, null, null, byteArrayOffset);
++			var gl = __context.gl;
++			var nativeGL = __context.__context.gles2;
++			__context.__bindGLElementArrayBuffer(__id);
++			nativeGL.bufferData(gl.ELEMENT_ARRAY_BUFFER, byteLength, DataPointer.fromBytesPointer(__bytePointer), __usage);
++			return;
++		}
 +		var offset = byteArrayOffset + startOffset * 2;
-+		var byteLength = count * 2;
-+		if (byteLength <= 0) return;
-+		__bytePointer.set(data, null, null, offset);
-+		__uploadNativeBytes(__bytePointer, byteLength);
++		uploadFromTypedArray(new UInt16Array(data.toArrayBuffer(), offset, count));
 +		#elseif lime
  		var offset = byteArrayOffset + startOffset * 2;
  		uploadFromTypedArray(new UInt16Array(data.toArrayBuffer(), offset, count));
  		#end
- 	}
- 
-+	#if (lime && !js && !html5)
-+	@:noCompletion private function __uploadNativeBytes(ptr:BytePointer, byteLength:Int):Void
-+	{
-+		var nativeGL = __context.__context.gles2;
-+		var gl = __context.gl;
-+		__uploadCount++;
-+
-+		if (__uploadCount == 1)
-+		{
-+			__context.__bindGLElementArrayBuffer(__id);
-+			nativeGL.bufferData(gl.ELEMENT_ARRAY_BUFFER, byteLength, DataPointer.fromBytesPointer(ptr), __usage);
-+			__allocatedBytes = byteLength;
-+		}
-+		else
-+		{
-+			if (__ringIds == null)
-+			{
-+				__ringIds = [__id, gl.createBuffer(), gl.createBuffer()];
-+				__ringCaps = [__allocatedBytes, 0, 0];
-+				__ringIndex = 0;
-+			}
-+			__ringIndex = (__ringIndex + 1) % 3;
-+			__id = __ringIds[__ringIndex];
-+			__context.__bindGLElementArrayBuffer(__id);
-+
-+			if (byteLength > __ringCaps[__ringIndex])
-+			{
-+				var maxBytes = __numIndices * 2;
-+				var cap = byteLength > maxBytes ? byteLength : maxBytes;
-+				cap = (cap + 4095) & ~4095;
-+				nativeGL.bufferData(gl.ELEMENT_ARRAY_BUFFER, cap, (0 : DataPointer), gl.STREAM_DRAW);
-+				nativeGL.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, byteLength, DataPointer.fromBytesPointer(ptr));
-+				__ringCaps[__ringIndex] = cap;
-+			}
-+			else
-+			{
-+				nativeGL.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, byteLength, DataPointer.fromBytesPointer(ptr));
-+			}
-+		}
-+	}
-+	#end
-+
- 	/**
- 		Store in the graphics subsystem vertex indices.
- 
 diff --git a/src/openfl/display3D/Program3D.hx b/src/openfl/display3D/Program3D.hx
-index 7c84f2775..445ecb515 100644
+index 7c84f2775..7599c4661 100644
 --- a/src/openfl/display3D/Program3D.hx
 +++ b/src/openfl/display3D/Program3D.hx
-@@ -79,6 +79,8 @@ import lime.utils.BytePointer;
+@@ -79,6 +79,7 @@ import lime.utils.BytePointer;
  	@:noCompletion private var __glVertexSource:String;
  	// @:noCompletion private var __memUsage:Int;
  	@:noCompletion private var __samplerStates:Array<SamplerState>;
-+	@:noCompletion private var __lastPositionScaleY:Float = 0.0;
 +	@:noCompletion private var __samplersInitialized:Bool = false;
  
  	@:noCompletion private function new(context3D:Context3D, format:Context3DProgramFormat)
  	{
-@@ -618,6 +620,9 @@ import lime.utils.BytePointer;
+@@ -618,6 +619,8 @@ import lime.utils.BytePointer;
  			gl.deleteShader(__glFragmentShader);
  			__glFragmentShader = null;
  		}
 +
 +		__samplersInitialized = false;
-+		__lastPositionScaleY = 0.0;
  	}
  
  	@:noCompletion private function __disable():Void
-@@ -672,28 +677,33 @@ import lime.utils.BytePointer;
+@@ -672,28 +675,33 @@ import lime.utils.BytePointer;
  			__agalVertexUniformMap.markAllDirty();
  			__agalFragmentUniformMap.markAllDirty();
  
@@ -818,21 +235,8 @@ index 7c84f2775..445ecb515 100644
  			}
  		}
  		else
-@@ -874,10 +884,11 @@ import lime.utils.BytePointer;
- 	{
- 		if (__format == GLSL) return;
- 
--		if (__agalPositionScale != null)
-+		if (__agalPositionScale != null && positionScale[1] != __lastPositionScaleY)
- 		{
- 			var gl = __context.gl;
- 			gl.uniform4fv(__agalPositionScale.location, positionScale);
-+			__lastPositionScaleY = positionScale[1];
- 		}
- 	}
- 
 diff --git a/src/openfl/display3D/VertexBuffer3D.hx b/src/openfl/display3D/VertexBuffer3D.hx
-index 218f142c9..053cac68f 100644
+index 218f142c9..15066740b 100644
 --- a/src/openfl/display3D/VertexBuffer3D.hx
 +++ b/src/openfl/display3D/VertexBuffer3D.hx
 @@ -6,6 +6,10 @@ import openfl.utils._internal.ArrayBufferView;
@@ -846,22 +250,17 @@ index 218f142c9..053cac68f 100644
  
  /**
  	The VertexBuffer3D class represents a set of vertex data uploaded to a rendering context.
-@@ -60,6 +64,14 @@ class VertexBuffer3D
+@@ -60,6 +64,9 @@ class VertexBuffer3D
  	@:noCompletion private var __tempFloat32Array:Float32Array;
  	@:noCompletion private var __usage:Int;
  	@:noCompletion private var __vertexSize:Int;
-+	@:noCompletion private var __ringIds:Array<GLBuffer>;
-+	@:noCompletion private var __ringCaps:Array<Int>;
-+	@:noCompletion private var __ringIndex:Int = 0;
-+	@:noCompletion private var __uploadCount:Int = 0;
-+	@:noCompletion private var __allocatedBytes:Int = 0;
 +	#if lime
 +	@:noCompletion private var __bytePointer:BytePointer;
 +	#end
  
  	@:noCompletion private function new(context3D:Context3D, numVertices:Int, dataPerVertex:Int, bufferUsage:String)
  	{
-@@ -75,6 +87,9 @@ class VertexBuffer3D
+@@ -75,6 +82,9 @@ class VertexBuffer3D
  
  		__memoryUsage = __numVertices * __stride;
  		__context.__changeMemoryUsage(__memoryUsage);
@@ -871,162 +270,27 @@ index 218f142c9..053cac68f 100644
  	}
  
  	/**
-@@ -84,7 +99,25 @@ class VertexBuffer3D
- 	public function dispose():Void
- 	{
- 		var gl = __context.gl;
--		gl.deleteBuffer(__id);
-+		if (__ringIds != null)
-+		{
-+			for (b in __ringIds)
-+			{
-+				if (b != null)
-+				{
-+					__context.__onBufferDisposed(b);
-+					gl.deleteBuffer(b);
-+				}
-+			}
-+			__ringIds = null;
-+			__ringCaps = null;
-+		}
-+		else if (__id != null)
-+		{
-+			__context.__onBufferDisposed(__id);
-+			gl.deleteBuffer(__id);
-+		}
-+		__id = null;
- 
- 		__context.__changeMemoryUsage(-__memoryUsage);
- 		__memoryUsage = 0;
-@@ -112,7 +145,13 @@ class VertexBuffer3D
+@@ -112,7 +122,22 @@ class VertexBuffer3D
  	**/
  	public function uploadFromByteArray(data:ByteArray, byteArrayOffset:Int, startVertex:Int, numVertices:Int):Void
  	{
 -		#if lime
 +		#if (lime && !js && !html5)
++		if (startVertex == 0)
++		{
++			var byteLength = numVertices * __stride;
++			if (byteLength <= 0) return;
++			__bytePointer.set(data, null, null, byteArrayOffset);
++			var gl = __context.gl;
++			var nativeGL = __context.__context.gles2;
++			__context.__bindGLArrayBuffer(__id);
++			nativeGL.bufferData(gl.ARRAY_BUFFER, byteLength, DataPointer.fromBytesPointer(__bytePointer), __usage);
++			return;
++		}
 +		var offset = byteArrayOffset + startVertex * __stride;
-+		var byteLength = numVertices * __stride;
-+		if (byteLength <= 0) return;
-+		__bytePointer.set(data, null, null, offset);
-+		__uploadNativeBytes(__bytePointer, byteLength);
++		var length = numVertices * __vertexSize;
++		uploadFromTypedArray(new Float32Array(data, offset, length));
 +		#elseif lime
  		var offset = byteArrayOffset + startVertex * __stride;
  		var length = numVertices * __vertexSize;
  
-@@ -120,6 +159,48 @@ class VertexBuffer3D
- 		#end
- 	}
- 
-+	#if (lime && !js && !html5)
-+	@:noCompletion private function __uploadNativeBytes(ptr:BytePointer, byteLength:Int):Void
-+	{
-+		var nativeGL = __context.__context.gles2;
-+		var gl = __context.gl;
-+		__uploadCount++;
-+
-+		if (__uploadCount == 1)
-+		{
-+			__context.__bindGLArrayBuffer(__id);
-+			nativeGL.bufferData(gl.ARRAY_BUFFER, byteLength, DataPointer.fromBytesPointer(ptr), __usage);
-+			__allocatedBytes = byteLength;
-+		}
-+		else
-+		{
-+			if (__ringIds == null)
-+			{
-+				__ringIds = [__id, gl.createBuffer(), gl.createBuffer()];
-+				__ringCaps = [__allocatedBytes, 0, 0];
-+				__ringIndex = 0;
-+			}
-+			__ringIndex = (__ringIndex + 1) % 3;
-+			__id = __ringIds[__ringIndex];
-+			__context.__bindGLArrayBuffer(__id);
-+
-+			if (byteLength > __ringCaps[__ringIndex])
-+			{
-+				var maxBytes = __numVertices * __stride;
-+				var cap = byteLength > maxBytes ? byteLength : maxBytes;
-+				cap = (cap + 4095) & ~4095;
-+				nativeGL.bufferData(gl.ARRAY_BUFFER, cap, (0 : DataPointer), gl.STREAM_DRAW);
-+				nativeGL.bufferSubData(gl.ARRAY_BUFFER, 0, byteLength, DataPointer.fromBytesPointer(ptr));
-+				__ringCaps[__ringIndex] = cap;
-+			}
-+			else
-+			{
-+				nativeGL.bufferSubData(gl.ARRAY_BUFFER, 0, byteLength, DataPointer.fromBytesPointer(ptr));
-+			}
-+		}
-+	}
-+	#end
-+
- 	/**
- 		Uploads the data for a set of points to the rendering context from a typed array.
- 
-diff --git a/src/openfl/display3D/_internal/Context3DState.hx b/src/openfl/display3D/_internal/Context3DState.hx
-index d7361b2e0..6d5bd8e86 100644
---- a/src/openfl/display3D/_internal/Context3DState.hx
-+++ b/src/openfl/display3D/_internal/Context3DState.hx
-@@ -55,6 +55,25 @@ class Context3DState
- 	// vertex buffer at?
- 	public var shader:Shader; // TODO: Merge shader/program3d
- 
-+	public var __activeTextureUnit:Int;
-+	public var __boundTextures2D:Array<GLTexture>;
-+	public var __boundTexturesCube:Array<GLTexture>;
-+	public var __maxTextureSlotSet:Int;
-+	public var __viewportX:Int;
-+	public var __viewportY:Int;
-+	public var __viewportW:Int;
-+	public var __viewportH:Int;
-+	public var __vbBuffers:Array<openfl.display3D.VertexBuffer3D>;
-+	public var __vbOffsets:Array<Int>;
-+	public var __vbFormats:Array<openfl.display3D.Context3DVertexBufferFormat>;
-+	public var __vbMaxSlot:Int;
-+	public var __glVbEnabledMask:Int;
-+	public var __glVbBufferIds:Array<GLBuffer>;
-+	public var __glVbByteOffsets:Array<Int>;
-+	public var __glVbStrides:Array<Int>;
-+	public var __glVbFormats:Array<openfl.display3D.Context3DVertexBufferFormat>;
-+	public var __vbCacheValid:Bool;
-+
- 	private var __currentGLArrayBuffer:GLBuffer;
- 	private var __currentGLElementArrayBuffer:GLBuffer;
- 	private var __currentGLFramebuffer:GLFramebuffer;
-@@ -100,6 +119,25 @@ class Context3DState
- 		textures = new Array();
- 		__frontFaceGLCCW = true;
- 
-+		__activeTextureUnit = -1;
-+		__boundTextures2D = [for (_ in 0...32) null];
-+		__boundTexturesCube = [for (_ in 0...32) null];
-+		__maxTextureSlotSet = -1;
-+		__viewportX = -1;
-+		__viewportY = -1;
-+		__viewportW = -1;
-+		__viewportH = -1;
-+		__vbBuffers = [for (_ in 0...16) null];
-+		__vbOffsets = [for (_ in 0...16) 0];
-+		__vbFormats = [for (_ in 0...16) null];
-+		__vbMaxSlot = -1;
-+		__glVbEnabledMask = 0;
-+		__glVbBufferIds = [for (_ in 0...16) null];
-+		__glVbByteOffsets = [for (_ in 0...16) -1];
-+		__glVbStrides = [for (_ in 0...16) -1];
-+		__glVbFormats = [for (_ in 0...16) null];
-+		__vbCacheValid = false;
-+
- 		#if lime
- 		__glBlendEquation = GL.FUNC_ADD;
- 		#end
-diff --git a/src/openfl/display3D/textures/TextureBase.hx b/src/openfl/display3D/textures/TextureBase.hx
-index 39463ff06..d1d9dc38a 100644
---- a/src/openfl/display3D/textures/TextureBase.hx
-+++ b/src/openfl/display3D/textures/TextureBase.hx
-@@ -91,6 +91,7 @@ class TextureBase extends EventDispatcher
- 
- 		if (__textureID != null)
- 		{
-+			__context.__onTextureDisposed(__textureID);
- 			gl.deleteTexture(__textureID);
- 			__textureID = null;
- 		}
