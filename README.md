@@ -4,7 +4,7 @@
 <h1 align="center">DRH Launcher Optimized</h1>
 
 <p align="center">
-  Optimized launcher for <a href="https://github.com/Tutez64/Dungeon-Rampage-Haxe" target="_blank">Dungeon Rampage Haxe</a> with <strong>Obsidian Forge UI</strong>, Performance Optimizer, Session Analyzer & Auto-Update.
+  Optimized launcher for <a href="https://github.com/Tutez64/Dungeon-Rampage-Haxe" target="_blank">Dungeon Rampage Haxe</a> with Performance Optimizer, Session Analyzer & Auto-Update.
 </p>
 
 <p align="center">

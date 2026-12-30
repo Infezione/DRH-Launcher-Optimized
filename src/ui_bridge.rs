@@ -481,6 +481,7 @@ impl std::fmt::Display for EventLoopError {
 
 enum UserEvent {
     Invoke,
+    Ipc,
     WakeTasks,
     FlushUi,
     SuspendUi,
@@ -491,6 +492,7 @@ enum UserEvent {
 static EVENT_PROXY: OnceLock<Mutex<Option<EventLoopProxy<UserEvent>>>> = OnceLock::new();
 static EVENT_LOOP_ALIVE: AtomicBool = AtomicBool::new(false);
 static PENDING_INVOKES: OnceLock<Mutex<VecDeque<Box<dyn FnOnce() + Send>>>> = OnceLock::new();
+static PENDING_IPC: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
 static READY_TASK_IDS: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
 
 fn proxy_slot() -> &'static Mutex<Option<EventLoopProxy<UserEvent>>> {
@@ -499,6 +501,10 @@ fn proxy_slot() -> &'static Mutex<Option<EventLoopProxy<UserEvent>>> {
 
 fn pending_invokes() -> &'static Mutex<VecDeque<Box<dyn FnOnce() + Send>>> {
     PENDING_INVOKES.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn pending_ipc() -> &'static Mutex<VecDeque<String>> {
+    PENDING_IPC.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
 fn ready_task_ids() -> &'static Mutex<Vec<u64>> {
@@ -1646,6 +1652,9 @@ impl AppWindow {
                 Event::UserEvent(UserEvent::Invoke) => {
                     drain_pending_invokes();
                 }
+                Event::UserEvent(UserEvent::Ipc) => {
+                    drain_pending_ipc(&inner);
+                }
                 Event::UserEvent(UserEvent::WakeTasks) => {
                     poll_ready_local_tasks();
                 }
@@ -1699,14 +1708,7 @@ impl AppWindow {
                     event: WindowEvent::CloseRequested,
                     ..
                 } => {
-                    let resp = {
-                        let mut cbs = inner.callbacks.borrow_mut();
-                        if let Some(cb) = cbs.close_requested.as_mut() {
-                            cb()
-                        } else {
-                            CloseRequestResponse::HideWindow
-                        }
-                    };
+                    let resp = invoke_close_requested(&inner);
                     if resp == CloseRequestResponse::HideWindow {
                         inner.window.set_visible(false);
                         EVENT_LOOP_ALIVE.store(false, Ordering::Relaxed);
@@ -1716,6 +1718,7 @@ impl AppWindow {
                 }
                 Event::MainEventsCleared => {
                     drain_pending_invokes();
+                    drain_pending_ipc(&inner);
                     poll_ready_local_tasks();
                     if inner.dirty.get() && inner.ready.get() {
                         inner.flush_queued.set(false);
@@ -1753,14 +1756,54 @@ fn create_webview_for_window(inner: &Rc<Inner>) -> Result<(WebContext, WebView),
         .with_background_color((7, 6, 10, 255))
         .with_custom_protocol("drh".into(), |_id, request| serve_asset(request.uri().path()))
         .with_ipc_handler(move |req| {
-            if let Some(inner) = ipc_inner.upgrade() {
-                handle_ipc(&inner, req.body());
+            let body = req.body();
+            let is_win_drag = serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(|s| s == "win_drag"))
+                .unwrap_or(false);
+            if is_win_drag {
+                if let Some(inner) = ipc_inner.upgrade() {
+                    let _ = inner.window.drag_window();
+                }
+                return;
             }
+            pending_ipc()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push_back(body.to_string());
+            let _ = send_user_event(UserEvent::Ipc);
         })
         .with_url("drh://localhost/")
         .build(inner.window.as_ref())
         .map_err(|e| format!("Could not initialize WebView2: {e}"))?;
     Ok((web_context, webview))
+}
+
+fn drain_pending_ipc(inner: &Rc<Inner>) {
+    loop {
+        let next = pending_ipc()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop_front();
+        let Some(raw) = next else {
+            break;
+        };
+        handle_ipc(inner, &raw);
+    }
+}
+
+fn invoke_close_requested(inner: &Rc<Inner>) -> CloseRequestResponse {
+    let cb = inner.callbacks.borrow_mut().close_requested.take();
+    if let Some(mut f) = cb {
+        let resp = f();
+        let mut slot = inner.callbacks.borrow_mut();
+        if slot.close_requested.is_none() {
+            slot.close_requested = Some(f);
+        }
+        resp
+    } else {
+        CloseRequestResponse::HideWindow
+    }
 }
 
 fn drain_pending_invokes() {
@@ -2005,14 +2048,7 @@ fn handle_ipc(inner: &Rc<Inner>, raw: &str) {
             }
         }
         "win_close" => {
-            let resp = {
-                let mut cbs = inner.callbacks.borrow_mut();
-                if let Some(cb) = cbs.close_requested.as_mut() {
-                    cb()
-                } else {
-                    CloseRequestResponse::HideWindow
-                }
-            };
+            let resp = invoke_close_requested(inner);
             if resp == CloseRequestResponse::HideWindow {
                 inner.window.set_visible(false);
                 EVENT_LOOP_ALIVE.store(false, Ordering::Relaxed);
@@ -2068,120 +2104,130 @@ fn apply_frontend_set(st: &mut AppState, key: &str, v: &serde_json::Value) {
 }
 
 fn dispatch_action(inner: &Rc<Inner>, name: &str, args: &[serde_json::Value]) {
+    dispatch_callbacks(&inner.callbacks, name, args);
+}
+
+fn dispatch_callbacks(callbacks: &RefCell<Callbacks>, name: &str, args: &[serde_json::Value]) {
     let arg_i32 = |i: usize| args.get(i).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
     let arg_f32 = |i: usize| args.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
     let arg_bool = |i: usize| args.get(i).and_then(|v| v.as_bool()).unwrap_or(false);
     let arg_str = |i: usize| args.get(i).and_then(|v| v.as_str()).unwrap_or("").to_string();
 
-    let mut cbs = inner.callbacks.borrow_mut();
+    macro_rules! run_cb {
+        ($field:ident $(, $arg:expr)*) => {{
+            let cb = callbacks.borrow_mut().$field.take();
+            if let Some(mut f) = cb {
+                f($($arg),*);
+                let mut slot = callbacks.borrow_mut();
+                if slot.$field.is_none() {
+                    slot.$field = Some(f);
+                }
+            }
+        }};
+    }
+
     match name {
-        "install_or_play" => if let Some(f) = cbs.install_or_play.as_mut() { f(); },
-        "check_updates" => if let Some(f) = cbs.check_updates.as_mut() { f(); },
-        "home_shown" => if let Some(f) = cbs.home_shown.as_mut() { f(); },
-        "open_config_folder" => if let Some(f) = cbs.open_config_folder.as_mut() { f(); },
-        "open_install_folder" => if let Some(f) = cbs.open_install_folder.as_mut() { f(); },
-        "open_logs_folder" => if let Some(f) = cbs.open_logs_folder.as_mut() { f(); },
-        "open_selected_game_log" => if let Some(f) = cbs.open_selected_game_log.as_mut() { f(); },
-        "open_discord_link" => if let Some(f) = cbs.open_discord_link.as_mut() { f(); },
-        "open_drh_github_link" => if let Some(f) = cbs.open_drh_github_link.as_mut() { f(); },
-        "open_drhl_github_link" => if let Some(f) = cbs.open_drhl_github_link.as_mut() { f(); },
-        "open_ax4_github_link" => if let Some(f) = cbs.open_ax4_github_link.as_mut() { f(); },
-        "launcher_update_action" => if let Some(f) = cbs.launcher_update_action.as_mut() { f(); },
-        "linux_integration_action" => if let Some(f) = cbs.linux_integration_action.as_mut() { f(); },
-        "open_linux_integration_folder" => if let Some(f) = cbs.open_linux_integration_folder.as_mut() { f(); },
-        "cancel_appimage_dialog" => if let Some(f) = cbs.cancel_appimage_dialog.as_mut() { f(); },
-        "confirm_appimage_action" => if let Some(f) = cbs.confirm_appimage_action.as_mut() { f(); },
-        "refresh_logs" => if let Some(f) = cbs.refresh_logs.as_mut() { f(); },
-        "ensure_logs" => if let Some(f) = cbs.ensure_logs.as_mut() { f(); },
-        "ensure_version_history" => if let Some(f) = cbs.ensure_version_history.as_mut() { f(); },
-        "refresh_version_statuses" => if let Some(f) = cbs.refresh_version_statuses.as_mut() { f(); },
-        "ensure_mods" => if let Some(f) = cbs.ensure_mods.as_mut() { f(); },
-        "select_mods_page" => if let Some(f) = cbs.select_mods_page.as_mut() { f(arg_i32(0)); },
-        "select_mod" => if let Some(f) = cbs.select_mod.as_mut() { f(arg_i32(0)); },
-        "mod_search_edited" => if let Some(f) = cbs.mod_search_edited.as_mut() { f(arg_str(0)); },
-        "mod_sort_selected" => if let Some(f) = cbs.mod_sort_selected.as_mut() { f(arg_i32(0)); },
-        "mods_hide_installed_toggled" => if let Some(f) = cbs.mods_hide_installed_toggled.as_mut() { f(arg_bool(0)); },
-        "mods_hide_disabled_toggled" => if let Some(f) = cbs.mods_hide_disabled_toggled.as_mut() { f(arg_bool(0)); },
-        "mod_primary_action" => if let Some(f) = cbs.mod_primary_action.as_mut() { f(); },
-        "mod_update" => if let Some(f) = cbs.mod_update.as_mut() { f(); },
-        "mods_update_all" => if let Some(f) = cbs.mods_update_all.as_mut() { f(); },
-        "mod_uninstall" => if let Some(f) = cbs.mod_uninstall.as_mut() { f(); },
-        "open_mod_folder" => if let Some(f) = cbs.open_mod_folder.as_mut() { f(); },
-        "mod_confirm_accepted" => if let Some(f) = cbs.mod_confirm_accepted.as_mut() { f(); },
-        "mod_confirm_cancelled" => if let Some(f) = cbs.mod_confirm_cancelled.as_mut() { f(); },
-        "dismiss_mods_error" => if let Some(f) = cbs.dismiss_mods_error.as_mut() { f(); },
-        "mods_disclosure_continue" => if let Some(f) = cbs.mods_disclosure_continue.as_mut() { f(); },
-        "mods_disclosure_close" => if let Some(f) = cbs.mods_disclosure_close.as_mut() { f(); },
-        "mod_install_from_link" => if let Some(f) = cbs.mod_install_from_link.as_mut() { f(arg_str(0)); },
-        "mod_install_from_zip" => if let Some(f) = cbs.mod_install_from_zip.as_mut() { f(); },
-        "mod_elsewhere_cancelled" => if let Some(f) = cbs.mod_elsewhere_cancelled.as_mut() { f(); },
-        "mod_elsewhere_ready" => if let Some(f) = cbs.mod_elsewhere_ready.as_mut() { f(); },
-        "open_mod_guide" => if let Some(f) = cbs.open_mod_guide.as_mut() { f(); },
-        "toggle_mod" => if let Some(f) = cbs.toggle_mod.as_mut() { f(arg_i32(0)); },
-        "move_mod" => if let Some(f) = cbs.move_mod.as_mut() { f(arg_i32(0), arg_i32(1)); },
-        "open_mod_repository" => if let Some(f) = cbs.open_mod_repository.as_mut() { f(); },
-        "refresh_mods" => if let Some(f) = cbs.refresh_mods.as_mut() { f(); },
-        "open_mods_folder" => if let Some(f) = cbs.open_mods_folder.as_mut() { f(); },
-        "refresh_version_history" => if let Some(f) = cbs.refresh_version_history.as_mut() { f(); },
-        "select_version_history_source" => if let Some(f) = cbs.select_version_history_source.as_mut() { f(arg_i32(0)); },
-        "select_drh_version" => if let Some(f) = cbs.select_drh_version.as_mut() { f(arg_i32(0)); },
-        "select_launcher_version" => if let Some(f) = cbs.select_launcher_version.as_mut() { f(arg_i32(0)); },
-        "open_selected_version_release" => if let Some(f) = cbs.open_selected_version_release.as_mut() { f(); },
-        "open_markdown_link" => if let Some(f) = cbs.open_markdown_link.as_mut() { f(arg_str(0)); },
-        "install_selected_drh_version" => if let Some(f) = cbs.install_selected_drh_version.as_mut() { f(); },
-        "cancel_selected_drh_version_install" => if let Some(f) = cbs.cancel_selected_drh_version_install.as_mut() { f(); },
-        "select_log_source" => if let Some(f) = cbs.select_log_source.as_mut() { f(arg_i32(0)); },
-        "select_game_log" => if let Some(f) = cbs.select_game_log.as_mut() { f(arg_i32(0)); },
-        "set_hide_haxe_iteratee_log_lines" => if let Some(f) = cbs.set_hide_haxe_iteratee_log_lines.as_mut() { f(arg_bool(0)); },
-        "log_wrap_columns_measured" => if let Some(f) = cbs.log_wrap_columns_measured.as_mut() { f(arg_i32(0), arg_i32(1)); },
-        "increment_download_cache_limit" => if let Some(f) = cbs.increment_download_cache_limit.as_mut() { f(); },
-        "decrement_download_cache_limit" => if let Some(f) = cbs.decrement_download_cache_limit.as_mut() { f(); },
-        "save_general_settings" => if let Some(f) = cbs.save_general_settings.as_mut() { f(); },
-        "cancel_general_settings" => if let Some(f) = cbs.cancel_general_settings.as_mut() { f(); },
-        "restore_previous_version" => if let Some(f) = cbs.restore_previous_version.as_mut() { f(); },
-        "reinstall_current_version" => if let Some(f) = cbs.reinstall_current_version.as_mut() { f(); },
-        "select_frame_rate_mode" => if let Some(f) = cbs.select_frame_rate_mode.as_mut() { f(arg_i32(0)); },
-        "select_frame_rate_preset" => if let Some(f) = cbs.select_frame_rate_preset.as_mut() { f(arg_f32(0)); },
-        "save_launch_options" => if let Some(f) = cbs.save_launch_options.as_mut() { f(); },
-        "select_launch_arguments_mode" => if let Some(f) = cbs.select_launch_arguments_mode.as_mut() { f(arg_i32(0)); },
-        "toggle_launch_option" => if let Some(f) = cbs.toggle_launch_option.as_mut() { f(arg_i32(0), arg_bool(1)); },
-        "cancel_launch_options" => if let Some(f) = cbs.cancel_launch_options.as_mut() { f(); },
-        "cancel_close" => if let Some(f) = cbs.cancel_close.as_mut() { f(); },
-        "confirm_close" => if let Some(f) = cbs.confirm_close.as_mut() { f(); },
-        "select_home_notice" => if let Some(f) = cbs.select_home_notice.as_mut() { f(arg_i32(0)); },
-        "dismiss_home_notice" => if let Some(f) = cbs.dismiss_home_notice.as_mut() { f(); },
-        "run_home_notice_action" => if let Some(f) = cbs.run_home_notice_action.as_mut() { f(); },
-        "open_home_notice_link" => if let Some(f) = cbs.open_home_notice_link.as_mut() { f(arg_str(0)); },
-        "mod_filter_selected" => if let Some(f) = cbs.mod_filter_selected.as_mut() { f(arg_i32(0)); },
-        "mods_enable_all" => if let Some(f) = cbs.mods_enable_all.as_mut() { f(); },
-        "mods_disable_all" => if let Some(f) = cbs.mods_disable_all.as_mut() { f(); },
-        "perf_select_preset" => if let Some(f) = cbs.perf_select_preset.as_mut() { f(arg_i32(0)); },
-        "perf_set_texture_quality" => if let Some(f) = cbs.perf_set_texture_quality.as_mut() { f(arg_i32(0)); },
-        "perf_set_render_scale" => if let Some(f) = cbs.perf_set_render_scale.as_mut() { f(arg_i32(0)); },
-        "perf_set_flags" => if let Some(f) = cbs.perf_set_flags.as_mut() {
-            f(arg_bool(0), arg_bool(1), arg_bool(2), arg_bool(3), arg_bool(4));
-        },
-        "perf_set_crowd_flags" => if let Some(f) = cbs.perf_set_crowd_flags.as_mut() {
-            f(arg_bool(0), arg_bool(1), arg_bool(2), arg_bool(3), arg_bool(4), arg_bool(5));
-        },
-        "perf_set_extra_flags" => if let Some(f) = cbs.perf_set_extra_flags.as_mut() {
-            f(arg_bool(0), arg_bool(1), arg_bool(2));
-        },
-        "perf_set_render_threads" => if let Some(f) = cbs.perf_set_render_threads.as_mut() { f(arg_i32(0)); },
-        "uninstall_game_booster" => if let Some(f) = cbs.uninstall_game_booster.as_mut() { f(); },
-        "analyzer_refresh" => if let Some(f) = cbs.analyzer_refresh.as_mut() { f(); },
-        "analyzer_select_old" => if let Some(f) = cbs.analyzer_select_old.as_mut() { f(arg_i32(0)); },
-        "analyzer_select_new" => if let Some(f) = cbs.analyzer_select_new.as_mut() { f(arg_i32(0)); },
-        "analyzer_swap" => if let Some(f) = cbs.analyzer_swap.as_mut() { f(); },
-        "analyzer_latest_pair" => if let Some(f) = cbs.analyzer_latest_pair.as_mut() { f(); },
-        "analyzer_toggle_only_telemetry" => if let Some(f) = cbs.analyzer_toggle_only_telemetry.as_mut() { f(arg_bool(0)); },
-        "analyzer_toggle_dungeon_only" => if let Some(f) = cbs.analyzer_toggle_dungeon_only.as_mut() { f(arg_bool(0)); },
-        "analyzer_select_dungeon_filter" => if let Some(f) = cbs.analyzer_select_dungeon_filter.as_mut() { f(arg_i32(0)); },
-        "analyzer_search_changed" => if let Some(f) = cbs.analyzer_search_changed.as_mut() { f(arg_str(0)); },
-        "analyzer_copy_report" => if let Some(f) = cbs.analyzer_copy_report.as_mut() { f(); },
-        "perf_use_detected_binary" => if let Some(f) = cbs.perf_use_detected_binary.as_mut() { f(); },
-        "perf_browse_binary" => if let Some(f) = cbs.perf_browse_binary.as_mut() { f(); },
-        "perf_clear_binary" => if let Some(f) = cbs.perf_clear_binary.as_mut() { f(); },
+        "install_or_play" => run_cb!(install_or_play),
+        "check_updates" => run_cb!(check_updates),
+        "home_shown" => run_cb!(home_shown),
+        "open_config_folder" => run_cb!(open_config_folder),
+        "open_install_folder" => run_cb!(open_install_folder),
+        "open_logs_folder" => run_cb!(open_logs_folder),
+        "open_selected_game_log" => run_cb!(open_selected_game_log),
+        "open_discord_link" => run_cb!(open_discord_link),
+        "open_drh_github_link" => run_cb!(open_drh_github_link),
+        "open_drhl_github_link" => run_cb!(open_drhl_github_link),
+        "open_ax4_github_link" => run_cb!(open_ax4_github_link),
+        "launcher_update_action" => run_cb!(launcher_update_action),
+        "linux_integration_action" => run_cb!(linux_integration_action),
+        "open_linux_integration_folder" => run_cb!(open_linux_integration_folder),
+        "cancel_appimage_dialog" => run_cb!(cancel_appimage_dialog),
+        "confirm_appimage_action" => run_cb!(confirm_appimage_action),
+        "refresh_logs" => run_cb!(refresh_logs),
+        "ensure_logs" => run_cb!(ensure_logs),
+        "ensure_version_history" => run_cb!(ensure_version_history),
+        "refresh_version_statuses" => run_cb!(refresh_version_statuses),
+        "ensure_mods" => run_cb!(ensure_mods),
+        "select_mods_page" => run_cb!(select_mods_page, arg_i32(0)),
+        "select_mod" => run_cb!(select_mod, arg_i32(0)),
+        "mod_search_edited" => run_cb!(mod_search_edited, arg_str(0)),
+        "mod_sort_selected" => run_cb!(mod_sort_selected, arg_i32(0)),
+        "mods_hide_installed_toggled" => run_cb!(mods_hide_installed_toggled, arg_bool(0)),
+        "mods_hide_disabled_toggled" => run_cb!(mods_hide_disabled_toggled, arg_bool(0)),
+        "mod_primary_action" => run_cb!(mod_primary_action),
+        "mod_update" => run_cb!(mod_update),
+        "mods_update_all" => run_cb!(mods_update_all),
+        "mod_uninstall" => run_cb!(mod_uninstall),
+        "open_mod_folder" => run_cb!(open_mod_folder),
+        "mod_confirm_accepted" => run_cb!(mod_confirm_accepted),
+        "mod_confirm_cancelled" => run_cb!(mod_confirm_cancelled),
+        "dismiss_mods_error" => run_cb!(dismiss_mods_error),
+        "mods_disclosure_continue" => run_cb!(mods_disclosure_continue),
+        "mods_disclosure_close" => run_cb!(mods_disclosure_close),
+        "mod_install_from_link" => run_cb!(mod_install_from_link, arg_str(0)),
+        "mod_install_from_zip" => run_cb!(mod_install_from_zip),
+        "mod_elsewhere_cancelled" => run_cb!(mod_elsewhere_cancelled),
+        "mod_elsewhere_ready" => run_cb!(mod_elsewhere_ready),
+        "open_mod_guide" => run_cb!(open_mod_guide),
+        "toggle_mod" => run_cb!(toggle_mod, arg_i32(0)),
+        "move_mod" => run_cb!(move_mod, arg_i32(0), arg_i32(1)),
+        "open_mod_repository" => run_cb!(open_mod_repository),
+        "refresh_mods" => run_cb!(refresh_mods),
+        "open_mods_folder" => run_cb!(open_mods_folder),
+        "refresh_version_history" => run_cb!(refresh_version_history),
+        "select_version_history_source" => run_cb!(select_version_history_source, arg_i32(0)),
+        "select_drh_version" => run_cb!(select_drh_version, arg_i32(0)),
+        "select_launcher_version" => run_cb!(select_launcher_version, arg_i32(0)),
+        "open_selected_version_release" => run_cb!(open_selected_version_release),
+        "open_markdown_link" => run_cb!(open_markdown_link, arg_str(0)),
+        "install_selected_drh_version" => run_cb!(install_selected_drh_version),
+        "cancel_selected_drh_version_install" => run_cb!(cancel_selected_drh_version_install),
+        "select_log_source" => run_cb!(select_log_source, arg_i32(0)),
+        "select_game_log" => run_cb!(select_game_log, arg_i32(0)),
+        "set_hide_haxe_iteratee_log_lines" => run_cb!(set_hide_haxe_iteratee_log_lines, arg_bool(0)),
+        "log_wrap_columns_measured" => run_cb!(log_wrap_columns_measured, arg_i32(0), arg_i32(1)),
+        "increment_download_cache_limit" => run_cb!(increment_download_cache_limit),
+        "decrement_download_cache_limit" => run_cb!(decrement_download_cache_limit),
+        "save_general_settings" => run_cb!(save_general_settings),
+        "cancel_general_settings" => run_cb!(cancel_general_settings),
+        "restore_previous_version" => run_cb!(restore_previous_version),
+        "reinstall_current_version" => run_cb!(reinstall_current_version),
+        "select_frame_rate_mode" => run_cb!(select_frame_rate_mode, arg_i32(0)),
+        "select_frame_rate_preset" => run_cb!(select_frame_rate_preset, arg_f32(0)),
+        "save_launch_options" => run_cb!(save_launch_options),
+        "select_launch_arguments_mode" => run_cb!(select_launch_arguments_mode, arg_i32(0)),
+        "toggle_launch_option" => run_cb!(toggle_launch_option, arg_i32(0), arg_bool(1)),
+        "cancel_launch_options" => run_cb!(cancel_launch_options),
+        "cancel_close" => run_cb!(cancel_close),
+        "confirm_close" => run_cb!(confirm_close),
+        "select_home_notice" => run_cb!(select_home_notice, arg_i32(0)),
+        "dismiss_home_notice" => run_cb!(dismiss_home_notice),
+        "run_home_notice_action" => run_cb!(run_home_notice_action),
+        "open_home_notice_link" => run_cb!(open_home_notice_link, arg_str(0)),
+        "mod_filter_selected" => run_cb!(mod_filter_selected, arg_i32(0)),
+        "mods_enable_all" => run_cb!(mods_enable_all),
+        "mods_disable_all" => run_cb!(mods_disable_all),
+        "perf_select_preset" => run_cb!(perf_select_preset, arg_i32(0)),
+        "perf_set_texture_quality" => run_cb!(perf_set_texture_quality, arg_i32(0)),
+        "perf_set_render_scale" => run_cb!(perf_set_render_scale, arg_i32(0)),
+        "perf_set_flags" => run_cb!(perf_set_flags, arg_bool(0), arg_bool(1), arg_bool(2), arg_bool(3), arg_bool(4)),
+        "perf_set_crowd_flags" => run_cb!(perf_set_crowd_flags, arg_bool(0), arg_bool(1), arg_bool(2), arg_bool(3), arg_bool(4), arg_bool(5)),
+        "perf_set_extra_flags" => run_cb!(perf_set_extra_flags, arg_bool(0), arg_bool(1), arg_bool(2)),
+        "perf_set_render_threads" => run_cb!(perf_set_render_threads, arg_i32(0)),
+        "uninstall_game_booster" => run_cb!(uninstall_game_booster),
+        "analyzer_refresh" => run_cb!(analyzer_refresh),
+        "analyzer_select_old" => run_cb!(analyzer_select_old, arg_i32(0)),
+        "analyzer_select_new" => run_cb!(analyzer_select_new, arg_i32(0)),
+        "analyzer_swap" => run_cb!(analyzer_swap),
+        "analyzer_latest_pair" => run_cb!(analyzer_latest_pair),
+        "analyzer_toggle_only_telemetry" => run_cb!(analyzer_toggle_only_telemetry, arg_bool(0)),
+        "analyzer_toggle_dungeon_only" => run_cb!(analyzer_toggle_dungeon_only, arg_bool(0)),
+        "analyzer_select_dungeon_filter" => run_cb!(analyzer_select_dungeon_filter, arg_i32(0)),
+        "analyzer_search_changed" => run_cb!(analyzer_search_changed, arg_str(0)),
+        "analyzer_copy_report" => run_cb!(analyzer_copy_report),
+        "perf_use_detected_binary" => run_cb!(perf_use_detected_binary),
+        "perf_browse_binary" => run_cb!(perf_browse_binary),
+        "perf_clear_binary" => run_cb!(perf_clear_binary),
         _ => {}
     }
 }
@@ -2622,4 +2668,52 @@ cb_void_accessors! {
 
 cb_accessors! {
     (on_copy_log_selection, invoke_copy_log_selection, copy_log_selection, (i32, i32, i32, i32) -> SharedString),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_callbacks_allows_reentrant_invoke_and_restores_handlers() {
+        let callbacks = Rc::new(RefCell::new(Callbacks::default()));
+        let log = Rc::new(RefCell::new(Vec::<String>::new()));
+
+        {
+            let log_inner = Rc::clone(&log);
+            callbacks.borrow_mut().select_mods_page = Some(Box::new(move |tab| {
+                log_inner.borrow_mut().push(format!("select:{tab}"));
+            }));
+        }
+        {
+            let cbs_reenter = Rc::clone(&callbacks);
+            let log_outer = Rc::clone(&log);
+            callbacks.borrow_mut().mod_confirm_accepted = Some(Box::new(move || {
+                log_outer.borrow_mut().push("confirm:start".to_string());
+                dispatch_callbacks(
+                    &cbs_reenter,
+                    "select_mods_page",
+                    &[serde_json::json!(0)],
+                );
+                log_outer.borrow_mut().push("confirm:end".to_string());
+            }));
+        }
+
+        dispatch_callbacks(&callbacks, "mod_confirm_accepted", &[]);
+        dispatch_callbacks(&callbacks, "mod_confirm_accepted", &[]);
+
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                "confirm:start",
+                "select:0",
+                "confirm:end",
+                "confirm:start",
+                "select:0",
+                "confirm:end",
+            ]
+        );
+        assert!(callbacks.borrow().mod_confirm_accepted.is_some());
+        assert!(callbacks.borrow().select_mods_page.is_some());
+    }
 }
