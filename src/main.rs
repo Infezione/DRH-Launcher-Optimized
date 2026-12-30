@@ -142,6 +142,7 @@ fn main() {
     if let Some(code) = embedded_engine::run_pack_cli_if_requested(&args) {
         std::process::exit(code);
     }
+    launcher_update::cleanup_stale_update_files();
 
     let mut confirm_mods = false;
     let startup_notice = match play_mode::startup_mode_from_args(std::env::args_os().skip(1)) {
